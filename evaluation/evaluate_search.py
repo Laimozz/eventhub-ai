@@ -1,7 +1,7 @@
 # Đánh giá chất lượng tìm kiếm và gợi ý "liên quan" bằng số liệu.
 # Chạy (PostgreSQL phải đang chạy, trong thư mục evaluation):
 #   python evaluate_search.py
-#   (muốn so model khác: đặt biến môi trường EMBEDDING_MODEL_NAME trước khi chạy)
+#   (muốn so model khác: đặt biến môi trường SEARCH_MODEL_NAME và/hoặc RELATED_MODEL_NAME trước khi chạy)
 #
 # Tìm kiếm: so 3 cách (chỉ từ khóa, chỉ vector, lai RRF) trên bộ câu hỏi search_queries.json
 #   - Recall@5 : trong các sự kiện đúng, bao nhiêu % nằm trong 5 kết quả đầu
@@ -24,14 +24,14 @@ import time
 EVALUATION_FOLDER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(EVALUATION_FOLDER), "ai_service"))
 
-# từ file: ai_service/config.py - tên model đang dùng, trọng số RRF đang dùng
-from config import EMBEDDING_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT
+# từ file: ai_service/config.py - tên 2 model đang dùng, trọng số RRF đang dùng, có trừ trung bình không
+from config import SEARCH_MODEL_NAME, RELATED_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT, RELATED_MEAN_CENTERING
 # từ file: ai_service/db.py - lấy nội dung tất cả sự kiện, chạy câu SQL
 from db import get_event_texts, run_query
-# từ file: ai_service/embedding.py - mã hóa sự kiện, mã hóa câu tìm kiếm, ghép thông tin sự kiện thành chữ
-from embedding import encode_passages, encode_query, make_event_text
-# từ file: ai_service/vector_store.py - đưa vector vào kho, lấy vector, tìm vector giống nhất (gốc / đã trừ trung bình)
-from vector_store import upsert_vectors, get_vector, find_similar, get_centered_vector, find_similar_events
+# từ file: ai_service/embedding.py - mã hóa chữ bằng 1 model, ghép thông tin sự kiện thành chữ
+from embedding import encode_texts, make_event_text
+# từ file: ai_service/vector_store.py - đưa vector vào kho, lấy vector trong 1 ma trận, so vector với 1 ma trận
+from vector_store import upsert_vectors, get_row, find_in_matrix
 # từ file: ai_service/recommend.py - xếp hạng theo vector, theo từ khóa, gộp RRF
 from recommend import rank_by_vector, rank_by_keyword, merge_by_rrf
 
@@ -77,7 +77,9 @@ def build_vectors():
         id_list.append(event_row["id"])
 
     start_time = time.time()
-    upsert_vectors(id_list, encode_passages(text_list))
+    search_matrix = encode_texts(SEARCH_MODEL_NAME, text_list)
+    related_matrix = encode_texts(RELATED_MODEL_NAME, text_list)
+    upsert_vectors(id_list, search_matrix, related_matrix)
     print("Mã hóa", len(id_list), "sự kiện mất", round(time.time() - start_time, 1), "giây")
     return event_row_list
 
@@ -129,7 +131,7 @@ def evaluate_search(query_list):
 
 def evaluate_related(event_row_list, use_centered):
     # Với mỗi sự kiện: 5 sự kiện giống nhất theo vector có bao nhiêu % cùng thể loại (thể loại chỉ dùng để chấm).
-    # use_centered = True: dùng vector đã trừ trung bình (giống API gợi ý liên quan đang dùng)
+    # use_centered = True: dùng vector đã trừ trung bình của model gợi ý liên quan, False: dùng vector gốc
     category_by_id = {}
     for event_row in event_row_list:
         category_by_id[event_row["id"]] = event_row["category_name"]
@@ -138,10 +140,10 @@ def evaluate_related(event_row_list, use_centered):
     for event_row in event_row_list:
         same_category_count = 0
         checked_count = 0
+        matrix_name = "related_raw"
         if use_centered == True:
-            similar_pair_list = find_similar_events(get_centered_vector(event_row["id"]), 6)
-        else:
-            similar_pair_list = find_similar(get_vector(event_row["id"]), 6)
+            matrix_name = "related_centered"
+        similar_pair_list = find_in_matrix(matrix_name, get_row(matrix_name, event_row["id"]), 6)
         for similar_pair in similar_pair_list:
             if similar_pair[1] != event_row["id"] and checked_count < 5:
                 checked_count = checked_count + 1
@@ -155,7 +157,7 @@ def main():
     with open(os.path.join(EVALUATION_FOLDER, "search_queries.json"), "r", encoding="utf-8") as file:
         query_list = json.load(file)
 
-    print("Model:", EMBEDDING_MODEL_NAME)
+    print("Model tìm kiếm:", SEARCH_MODEL_NAME, "| model gợi ý liên quan:", RELATED_MODEL_NAME)
     event_row_list = build_vectors()
     result_by_method, median_query_ms = evaluate_search(query_list)
     related_precision_raw = evaluate_related(event_row_list, False)
@@ -163,7 +165,8 @@ def main():
 
     # --- In bảng kết quả dạng Markdown (dán thẳng vào báo cáo được) ---
     line_list = [
-        "Model: `" + EMBEDDING_MODEL_NAME + "`, " + str(len(query_list)) + " câu tìm kiếm, " + str(len(event_row_list)) + " sự kiện",
+        "Model tìm kiếm: `" + SEARCH_MODEL_NAME + "`, model gợi ý liên quan: `" + RELATED_MODEL_NAME + "`, "
+        + str(len(query_list)) + " câu tìm kiếm, " + str(len(event_row_list)) + " sự kiện",
         "",
         "| Cách tìm | Recall@5 | MRR@10 | nDCG@10 |",
         "|---|---|---|---|",
@@ -173,16 +176,22 @@ def main():
         line_list.append("| " + method_name + " | " + str(round(result["recall5"], 3)) + " | "
                          + str(round(result["mrr10"], 3)) + " | " + str(round(result["ndcg10"], 3)) + " |")
     line_list.append("")
+    raw_note = ""
+    centered_note = ""
+    if RELATED_MEAN_CENTERING == True:
+        centered_note = " (đang dùng)"
+    else:
+        raw_note = " (đang dùng)"
     line_list.append("Gợi ý liên quan (Precision@5 theo thể loại: trong 5 sự kiện giống nhất có bao nhiêu % cùng thể loại):")
-    line_list.append("- vector gốc: " + str(round(related_precision_raw * 100, 1)) + "%")
-    line_list.append("- vector đã trừ trung bình (mean-centering, đang dùng): " + str(round(related_precision * 100, 1)) + "%")
+    line_list.append("- vector gốc" + raw_note + ": " + str(round(related_precision_raw * 100, 1)) + "%")
+    line_list.append("- vector đã trừ trung bình" + centered_note + ": " + str(round(related_precision * 100, 1)) + "%")
     line_list.append("Thời gian mã hóa 1 câu tìm kiếm (trung vị): " + str(round(median_query_ms, 1)) + " ms")
 
     report_text = "\n".join(line_list)
     print()
     print(report_text)
 
-    safe_model_name = EMBEDDING_MODEL_NAME.replace("/", "_")
+    safe_model_name = SEARCH_MODEL_NAME.replace("/", "_") + "__" + RELATED_MODEL_NAME.replace("/", "_")
     with open(os.path.join(EVALUATION_FOLDER, "result_" + safe_model_name + ".md"), "w", encoding="utf-8") as file:
         file.write(report_text + "\n")
 

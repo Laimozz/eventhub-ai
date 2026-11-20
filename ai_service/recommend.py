@@ -13,8 +13,8 @@ from config import (
 from score import get_user_score_list
 # từ file: db.py - các câu truy vấn sự kiện
 from db import get_not_ended_events_by_ids, find_hot_events_in_db, search_events_by_keyword, get_not_ended_event_ids
-# từ file: vector_store.py - lấy vector (đã trừ trung bình) của 1 sự kiện, tìm sự kiện giống nhất (tìm kiếm / liên quan)
-from vector_store import get_centered_vector, find_similar, find_similar_events
+# từ file: vector_store.py - lấy vector gợi ý liên quan của 1 sự kiện, tìm sự kiện giống nhất (tìm kiếm / liên quan)
+from vector_store import get_related_vector, find_similar, find_similar_events
 # từ file: embedding.py - mã hóa câu tìm kiếm thành vector
 from embedding import encode_query
 
@@ -93,12 +93,12 @@ def get_related_events(user_id, top_k, now_time):
 
     # --- Bước 2: với mỗi sự kiện gốc, so vector của nó với vector của mọi sự kiện khác ---
     # Điểm liên quan = trung bình có trọng số của độ giống cosine với các sự kiện gốc (từ -1 đến 1, càng lớn càng giống).
-    # Dùng vector đã trừ trung bình (mean-centering, xem vector_store.py) để phần chung của mọi sự kiện không lấn át.
+    # Dùng vector của model gợi ý liên quan (RELATED_MODEL_NAME, xem config.py).
     # Hoàn toàn dựa vào embedding, KHÔNG có luật cộng điểm theo thể loại / nhà tổ chức / thành phố.
     total_score_by_id = {}
     total_weight = 0.0
     for base_id in base_weight_by_id:
-        base_vector = get_centered_vector(base_id)
+        base_vector = get_related_vector(base_id)
         # Sự kiện gốc chưa có vector (vừa tạo, thread chưa kịp mã hóa) thì bỏ qua
         if base_vector is not None:
             base_weight = base_weight_by_id[base_id]
@@ -243,8 +243,8 @@ def search_events(query_text, top_k, only_not_ended):
 
 def get_similar_events(event_id, top_k):
     # Sự kiện giống 1 sự kiện cho trước (dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
-    # Chỉ dựa vào vector (đã trừ trung bình), chỉ lấy sự kiện chưa kết thúc. Sự kiện chưa có vector thì trả về list rỗng
-    base_vector = get_centered_vector(event_id)
+    # Chỉ dựa vào vector (model gợi ý liên quan), chỉ lấy sự kiện chưa kết thúc. Sự kiện chưa có vector thì trả về list rỗng
+    base_vector = get_related_vector(event_id)
     if base_vector is None:
         return []
 

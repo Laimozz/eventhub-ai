@@ -79,20 +79,28 @@ RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất (và t�
 RELATED_CANDIDATE_COUNT = 100  # lấy 100 sự kiện giống nhất theo vector, rồi mới hỏi DB xem cái nào chưa kết thúc
 
 # ====== EMBEDDING (vector sự kiện) ======
-# Chọn model theo RAM trống của máy chạy dịch vụ (đều hỗ trợ tiếng Việt, đều được huấn luyện cho bài toán tìm kiếm):
-#   "intfloat/multilingual-e5-small" : 384 chiều, cần khoảng 1GB RAM trống   (mặc định, chạy được trên máy yếu)
-#   "intfloat/multilingual-e5-base"  : 768 chiều, cần khoảng 2GB RAM trống   (chất lượng tốt hơn, nên dùng nếu đủ RAM)
-#   "BAAI/bge-m3"                    : 1024 chiều, cần khoảng 4GB RAM trống  (chất lượng cao nhất, nên có GPU)
+# Dùng 2 model, mỗi model cho 1 việc nó làm tốt nhất (đo trên evaluation/, 42 câu tìm kiếm, 62 sự kiện seed):
+#
+#   Model                                   | Tìm kiếm MRR@10 | Liên quan: cùng thể loại | RAM
+#   intfloat/multilingual-e5-small          | 0.976 (tốt nhất)| 72.6% (75.2% nếu trừ TB) | ~0.5GB
+#   intfloat/multilingual-e5-base           | 0.931           | 71.9% (74.2% nếu trừ TB) | ~1GB
+#   paraphrase-multilingual-MiniLM-L12-v2   | 0.862           | 81.0% (tốt nhất)         | ~0.5GB
+#
+# -> Tìm kiếm (so câu tìm kiếm với sự kiện) dùng e5-small, gợi ý liên quan (so sự kiện với sự kiện) dùng MiniLM.
+# Cả 2 model nạp cùng lúc trong process API: cần khoảng 1.5GB RAM trống.
+# Đặt 2 tên giống nhau thì chỉ nạp 1 model (tiết kiệm RAM, chất lượng gợi ý liên quan giảm).
 # Thiếu RAM khi nạp model thì Windows báo lỗi "paging file is too small" hoặc chương trình tắt đột ngột.
 # Đổi model thì vector cũ tự bị bỏ và tạo lại hết khi khởi động.
-EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "intfloat/multilingual-e5-small")
-# Model họ e5 cần tiền tố trước chữ. Hướng dẫn của e5: so 2 thứ cùng loại (sự kiện với sự kiện) thì dùng "query: "
-# cho cả 2 phía. Đo trên bộ đánh giá của dự án (evaluation/), dùng "query: " cho cả câu tìm kiếm lẫn sự kiện tốt hơn
-# dùng "passage: " cho sự kiện ở cả gợi ý liên quan lẫn tìm kiếm, nên chỉ cần 1 vector cho mỗi sự kiện.
-# Model khác (bge-m3, MiniLM...) không cần tiền tố
-EMBEDDING_PREFIX = ""
-if "e5" in EMBEDDING_MODEL_NAME:
-    EMBEDDING_PREFIX = "query: "
+SEARCH_MODEL_NAME = os.getenv("SEARCH_MODEL_NAME", "intfloat/multilingual-e5-small")
+RELATED_MODEL_NAME = os.getenv("RELATED_MODEL_NAME", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+
+# Trừ vector trung bình (mean-centering) cho model gợi ý liên quan hay không.
+# Chỉ có ích với model họ e5 (cosine giữa mọi cặp sự kiện sát nhau 0.78-0.95): 72.6% -> 75.2%.
+# Với MiniLM (cosine đã trải rộng 0.02-0.88) thì làm giảm: 81.0% -> 79.0%, nên tự tắt.
+RELATED_MEAN_CENTERING = False
+if "e5" in RELATED_MODEL_NAME:
+    RELATED_MEAN_CENTERING = True
+
 EMBEDDING_BATCH_SIZE = 16             # mã hóa bấy nhiêu sự kiện 1 lần
 # Bật/tắt phần vector (1 = bật). Bài test hiệu năng ghi log tắt đi để chỉ đo phần nhận log
 EMBEDDING_ENABLED = os.getenv("EMBEDDING_ENABLED", "1") == "1"

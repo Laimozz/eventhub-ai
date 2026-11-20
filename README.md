@@ -2,7 +2,7 @@
 
 Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
 - **Không dùng vector user**: sở thích của user là điểm yêu thích tính từ lượt xem, thời gian xem, đặt vé, mua vé, độ cũ của hành vi và các gợi ý bị bỏ qua.
-- **Có vector sự kiện (embedding)**: dùng cho gợi ý sự kiện liên quan và tìm kiếm bằng chữ.
+- **Có vector sự kiện (embedding), 2 model**: `multilingual-e5-small` cho tìm kiếm bằng chữ, `paraphrase-multilingual-MiniLM-L12-v2` cho gợi ý sự kiện liên quan (mỗi model cho việc nó làm tốt nhất, xem số liệu trong docs).
 
 ## Luồng chạy
 
@@ -30,8 +30,8 @@ Tìm kiếm:  GET /search -> vector (embedding) + từ khóa (PostgreSQL full-te
 | `score.py` | Công thức điểm yêu thích, phiên gợi ý, đọc/ghi file điểm |
 | `recommend.py` | 3 thành phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm lai (RRF) |
 | `db.py` | Các câu truy vấn tới PostgreSQL |
-| `embedding.py` | Nạp model embedding 1 lần, mã hóa sự kiện và câu tìm kiếm |
-| `vector_store.py` | Kho vector sự kiện trên RAM + file `.npz`, tìm vector giống nhất |
+| `embedding.py` | Nạp mỗi model embedding 1 lần, mã hóa sự kiện và câu tìm kiếm |
+| `vector_store.py` | Kho vector sự kiện trên RAM + file `.npz` (ma trận tìm kiếm và ma trận gợi ý liên quan), tìm vector giống nhất |
 | `event_vector_sync.py` | Thread đọc `event_ai_sync_logs`, mã hóa lại sự kiện vừa thêm/sửa |
 
 Công thức điểm: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU_THICH.md)
@@ -50,7 +50,7 @@ Cửa sổ 2: python worker.py
 Xem và thử API: http://127.0.0.1:8000/docs
 ```
 
-Lần chạy đầu, model embedding (`intfloat/multilingual-e5-small`, khoảng 470 MB) được tự tải từ Hugging Face, cần có mạng. Process API cần khoảng 1 GB RAM trống cho model. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
+Lần chạy đầu, 2 model embedding (mỗi model khoảng 470 MB) được tự tải từ Hugging Face, cần có mạng. Process API dùng khoảng **1.2 GB RAM** khi nạp đủ 2 model. Máy thiếu RAM thì đặt `RELATED_MODEL_NAME` giống `SEARCH_MODEL_NAME` để chỉ nạp 1 model. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
 
 Kết nối DB qua biến môi trường (mặc định là giá trị trong ngoặc): `DB_HOST` (localhost), `DB_PORT` (5433), `DB_NAME` (eventhub_db), `DB_USER` (postgres), `DB_PASSWORD` (123456). Thư mục dữ liệu: `LOG_DATA_FOLDER` (log_data).
 

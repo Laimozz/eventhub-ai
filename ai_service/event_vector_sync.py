@@ -8,12 +8,12 @@
 
 # thư viện chuẩn Python: time - đo thời gian
 import time
-# từ file: config.py - chu kỳ đồng bộ, số sự kiện tối đa mỗi lần
-from config import EVENT_SYNC_SECONDS, EVENT_SYNC_MAX_PER_ROUND
+# từ file: config.py - chu kỳ đồng bộ, số sự kiện tối đa mỗi lần, tên 2 model
+from config import EVENT_SYNC_SECONDS, EVENT_SYNC_MAX_PER_ROUND, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
 # từ file: db.py - lấy nội dung sự kiện, đọc/đánh dấu log sửa sự kiện
 from db import get_event_texts, get_pending_event_changes, mark_event_changes_done
-# từ file: embedding.py - nạp model, mã hóa nội dung sự kiện, ghép thông tin sự kiện thành chữ
-from embedding import get_model, encode_passages, make_event_text
+# từ file: embedding.py - nạp model, mã hóa chữ bằng 1 model, ghép thông tin sự kiện thành chữ
+from embedding import get_model, encode_texts, make_event_text
 # từ file: vector_store.py - đọc/ghi kho vector, thêm/sửa/xóa vector, đếm số vector
 from vector_store import load_store, save_store, upsert_vectors, remove_vectors, count_vectors
 
@@ -29,8 +29,13 @@ def encode_and_store_events(event_row_list):
         text_list.append(make_event_text(event_row))
         event_id_list.append(event_row["id"])
 
-    vector_matrix = encode_passages(text_list)
-    upsert_vectors(event_id_list, vector_matrix)
+    # Mã hóa bằng 2 model: model tìm kiếm và model gợi ý liên quan (2 tên giống nhau thì chỉ mã hóa 1 lần)
+    search_matrix = encode_texts(SEARCH_MODEL_NAME, text_list)
+    if RELATED_MODEL_NAME == SEARCH_MODEL_NAME:
+        related_matrix = search_matrix
+    else:
+        related_matrix = encode_texts(RELATED_MODEL_NAME, text_list)
+    upsert_vectors(event_id_list, search_matrix, related_matrix)
     return event_id_list
 
 
@@ -47,8 +52,9 @@ def rebuild_all_vectors():
 
 
 def prepare_vectors():
-    # Đọc kho vector từ file. Chưa có file hoặc khác model thì mã hóa lại toàn bộ
-    get_model()
+    # Nạp 2 model, đọc kho vector từ file. Chưa có file hoặc khác model thì mã hóa lại toàn bộ
+    get_model(SEARCH_MODEL_NAME)
+    get_model(RELATED_MODEL_NAME)
     if load_store() == False:
         rebuild_all_vectors()
     else:

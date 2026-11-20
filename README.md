@@ -47,13 +47,16 @@ Quy ước:
 
 ## API
 
-### `POST /log`: ghi 1 lượt xem sự kiện
+### `POST /log`: ghi 1 hành động của user với 1 sự kiện
 
 ```json
 { "user_id": 5, "event_id": 34, "action": "VIEW", "view_seconds": 45, "session_id": "" }
 ```
 
-- Gửi khi user rời trang chi tiết sự kiện, kèm số giây đã xem.
+- `action`:
+  - `VIEW`: frontend gửi khi user rời trang chi tiết sự kiện, kèm `view_seconds` (số giây đã xem).
+  - `CHECKOUT`: backend gửi khi tạo booking `PENDING` (user bắt đầu đặt vé).
+  - `BUY`: backend gửi **đúng 1 lần** khi booking chuyển sang `PAID`.
 - `session_id`: nếu user bấm vào từ card gợi ý thì gửi đúng `session_id` mà API gợi ý đã trả, còn lại để trống.
 - `user_id <= 0` (khách chưa đăng nhập) thì bị bỏ qua.
 - Hàng đợi đầy thì trả về 503.

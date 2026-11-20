@@ -7,7 +7,7 @@
 from config import (
     MIN_INTEREST_SCORE, RELATED_BASE_EVENT_COUNT, RELATED_MAX_FROM_DB,
     RELATED_SAME_CATEGORY_SCORE, RELATED_SAME_ORGANIZER_SCORE, RELATED_SAME_CITY_SCORE, RELATED_SAME_WORD_SCORE,
-    HOT_MIN_DAYS,
+    HOT_MIN_DAYS, HIDE_BOUGHT_EVENTS,
 )
 # từ file: score.py - lấy danh sách [điểm bây giờ, event_id] của user
 from score import get_user_score_list
@@ -19,7 +19,7 @@ MAX_EVENT_TO_CHECK = 200
 
 
 def get_interested_events(user_id, top_k, now_time):
-    # Phần 1: sự kiện đang quan tâm (điểm >= MIN_INTEREST_SCORE và chưa kết thúc)
+    # Phần 1: sự kiện đang quan tâm (điểm >= MIN_INTEREST_SCORE, chưa kết thúc, chưa mua)
     score_list = get_user_score_list(user_id, now_time)
 
     # --- Giai đoạn 1: lọc ra các sự kiện đủ điểm (score_list đã xếp điểm cao trước) ---
@@ -28,7 +28,15 @@ def get_interested_events(user_id, top_k, now_time):
     for score_pair in score_list:
         score = score_pair[0]
         event_id = score_pair[1]
-        if score >= MIN_INTEREST_SCORE:
+        bought = score_pair[2]
+
+        # Sự kiện đã mua thì bỏ qua (user đã có vé), trừ khi tắt HIDE_BOUGHT_EVENTS
+        should_hide = False
+        if bought == True:
+            if HIDE_BOUGHT_EVENTS == True:
+                should_hide = True
+
+        if score >= MIN_INTEREST_SCORE and should_hide == False:
             if len(interested_id_list) < MAX_EVENT_TO_CHECK:
                 interested_id_list.append(event_id)
                 score_by_id[event_id] = score
@@ -69,18 +77,22 @@ def get_related_events(user_id, top_k, now_time):
     score_list = get_user_score_list(user_id, now_time)
 
     # --- Bước 1: chọn sự kiện gốc và danh sách cần bỏ ra ---
-    # Sự kiện gốc: RELATED_BASE_EVENT_COUNT sự kiện điểm cao nhất (có thể đã kết thúc, vẫn cho biết user thích gì)
-    # Bỏ ra: sự kiện đã nằm trong phần "đang quan tâm" và sự kiện bị điểm âm (user hay bỏ qua)
+    # Sự kiện gốc: RELATED_BASE_EVENT_COUNT sự kiện điểm cao nhất (có thể đã kết thúc, vẫn cho biết user thích gì).
+    # Sự kiện vừa mua có BUY_SCORE rất cao nên gần như luôn được chọn làm sự kiện gốc.
+    # Bỏ ra: sự kiện đã nằm trong phần "đang quan tâm", sự kiện đã mua, sự kiện bị điểm âm (user hay bỏ qua)
     base_weight_by_id = {}
     skip_id_list = []
     for score_pair in score_list:
         score = score_pair[0]
         event_id = score_pair[1]
+        bought = score_pair[2]
         if score >= MIN_INTEREST_SCORE:
             skip_id_list.append(event_id)
             if len(base_weight_by_id) < RELATED_BASE_EVENT_COUNT:
                 base_weight_by_id[event_id] = score
         elif score < 0:
+            skip_id_list.append(event_id)
+        elif bought == True:
             skip_id_list.append(event_id)
 
     if len(base_weight_by_id) == 0:
@@ -127,15 +139,20 @@ def get_related_events(user_id, top_k, now_time):
 
 def get_hot_events(user_id, top_k, now_time):
     # Phần 3: sự kiện đang hot = số vé đã bán / số ngày mở bán (chưa kết thúc)
-    # Nếu user đã đăng nhập thì bỏ các sự kiện user hay bỏ qua (điểm âm)
+    # Nếu user đã đăng nhập thì bỏ các sự kiện user hay bỏ qua (điểm âm) và sự kiện user đã mua
 
-    # --- Bước 1: lọc ra sự kiện bị điểm âm của user ---
+    # --- Bước 1: lọc ra sự kiện bị điểm âm hoặc đã mua của user ---
     skip_id_list = []
     if user_id > 0:
         score_list = get_user_score_list(user_id, now_time)
         for score_pair in score_list:
-            if score_pair[0] < 0:
-                skip_id_list.append(score_pair[1])
+            score = score_pair[0]
+            event_id = score_pair[1]
+            bought = score_pair[2]
+            if score < 0:
+                skip_id_list.append(event_id)
+            elif bought == True and HIDE_BOUGHT_EVENTS == True:
+                skip_id_list.append(event_id)
 
     # --- Bước 2: lấy top sự kiện hot từ DB ---
     hot_row_list = find_hot_events_in_db(skip_id_list, HOT_MIN_DAYS, top_k)

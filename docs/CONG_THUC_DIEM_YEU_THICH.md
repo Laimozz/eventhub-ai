@@ -1,6 +1,6 @@
 # Công thức điểm yêu thích (không dùng vector user)
 
-Mỗi cặp (user, sự kiện) có 1 **điểm yêu thích**. Điểm được cộng khi user xem sự kiện, bị trừ khi user bỏ qua sự kiện được gợi ý, và tự giảm dần theo thời gian.
+Mỗi cặp (user, sự kiện) có 1 **điểm yêu thích**. Điểm được cộng khi user xem, đặt vé hoặc mua vé sự kiện, bị trừ khi user bỏ qua sự kiện được gợi ý, và tự giảm dần theo thời gian.
 
 ## 1. Điểm cộng khi xem (VIEW)
 
@@ -20,10 +20,37 @@ Với cấu hình mặc định (`VIEW_SCORE = 1`, `VIEW_TIME_SCORE_MAX = 2`, `V
 
 Lý do: mở trang là có quan tâm (1 điểm), xem càng lâu càng quan tâm nhưng có trần để 1 lần treo tab không đè hết các sự kiện khác. Bấm nhầm thì gần như không tính.
 
+## 1b. Điểm cộng khi đặt vé (CHECKOUT) và mua vé (BUY)
+
+| Hành động | Ai gửi log | Điểm |
+|---|---|---|
+| `VIEW` (xem trang chi tiết) | frontend, khi rời trang | 0.2 đến 3.0 |
+| `CHECKOUT` (bắt đầu đặt vé, booking `PENDING`) | backend | `CHECKOUT_SCORE = 4` |
+| `BUY` (thanh toán thành công, booking `PAID`) | backend, gửi đúng 1 lần | `BUY_SCORE = 10`, đánh dấu `bought = true` |
+
+Lý do chọn số:
+- Bắt đầu đặt vé (4) lớn hơn bất kỳ 1 lần xem nào (tối đa 3), vì user đã chọn vé, tức là ý định rõ hơn chỉ xem.
+- Mua vé (10) bằng khoảng 3 lần xem rất kỹ cộng 1 lần đặt vé. Vì vậy sự kiện vừa mua gần như chắc chắn đứng đầu điểm và được dùng làm **sự kiện gốc** cho phần "liên quan".
+- Một user mua vé thường đã có cả VIEW và CHECKOUT trước đó, nên tổng điểm thường khoảng 14 đến 17.
+
+Sự kiện đã mua (`bought = true`):
+- **Không hiện lại** ở phần "đang quan tâm" và "đang hot", vì user đã có vé rồi. Muốn vẫn hiện thì đặt `HIDE_BOUGHT_EVENTS = False`.
+- **Vẫn là sự kiện gốc** của phần "liên quan". Ví dụ user mua vé concert, phần "liên quan" sẽ đưa ra các concert khác, sự kiện cùng nhà tổ chức, cùng thành phố.
+- Điểm vẫn giảm dần theo ngày như mọi điểm khác: 10 điểm sau 1 tuần còn 5, sau 1 tháng còn khoảng 0.5. Mua đã lâu thì ảnh hưởng ít dần.
+
+Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tính điểm:
+
+| Hành vi | Vì sao không tính |
+|---|---|
+| Thanh toán thất bại / hết hạn giữ vé (`FAILED`, `EXPIRED`) | Thường do lỗi thẻ hoặc hết giờ, không phải do không thích. Điểm `CHECKOUT` đã cộng là đủ |
+| Hoàn tiền | Trong EventHub, hoàn tiền xảy ra khi nhà tổ chức hủy sự kiện, không phải do user đổi ý |
+| Tìm kiếm / lọc theo thành phố, thể loại | Không gắn với 1 sự kiện cụ thể. User bấm vào kết quả tìm kiếm thì đã có log `VIEW` |
+| Check-in tại sự kiện | Diễn ra lúc sự kiện đang chạy, đã có điểm `BUY` từ trước |
+
 ## 2. Điểm trừ khi bỏ qua gợi ý (SKIP)
 
 - Mỗi lần API gợi ý trả kết quả cho user đã đăng nhập, hệ thống tạo 1 **phiên gợi ý** (`session_id`) và ghi lại danh sách sự kiện đã hiển thị (log `SHOW`, đi qua hàng đợi, không ghi DB).
-- Frontend gửi kèm `session_id` khi user bấm vào card trong phiên đó (log `VIEW`).
+- Frontend gửi kèm `session_id` khi user bấm vào card trong phiên đó (log `VIEW`). Log `CHECKOUT` và `BUY` có kèm `session_id` cũng được tính là đã bấm.
 - Sau `SESSION_CLOSE_MINUTES = 30` phút phiên được đóng: sự kiện nào **được hiển thị mà không được bấm** bị trừ `SKIP_MINUS_SCORE = 0.3` điểm.
 
 Mức trừ 0.3 nhỏ hơn nhiều so với 1 lần xem (≥ 1 điểm), nên 1 lần bỏ qua không xóa được sự quan tâm thật. Nhưng nếu user bị gợi ý 5 đến 10 lần mà vẫn không bấm thì sự kiện đó tụt hạng rồi bị điểm âm. Sự kiện điểm âm bị loại khỏi cả 3 nhóm gợi ý.
@@ -60,8 +87,8 @@ User xem sự kiện A 60 giây (2.0 điểm), 7 ngày sau xem lại A 120 giây
 
 | API | Cách tính | Điều kiện |
 |---|---|---|
-| `GET /recommend/interest/{user_id}` | Sự kiện có điểm yêu thích ≥ `MIN_INTEREST_SCORE`, điểm cao trước | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`) |
-| `GET /recommend/related/{user_id}` | Lấy 3 sự kiện điểm cao nhất làm gốc. Điểm liên quan của ứng viên = Σ trọng_số_gốc × (3 nếu cùng thể loại + 2 nếu cùng nhà tổ chức + 1 nếu cùng thành phố + 10 × độ giống chữ do PostgreSQL tính). Trọng số gốc = điểm gốc / điểm gốc cao nhất | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm" và sự kiện điểm âm |
-| `GET /recommend/hot` | Số vé đã bán / số ngày đã mở bán (tối thiểu 1 ngày), lấy top | Chưa kết thúc, bỏ sự kiện điểm âm của user (nếu đã đăng nhập) |
+| `GET /recommend/interest/{user_id}` | Sự kiện có điểm yêu thích ≥ `MIN_INTEREST_SCORE`, điểm cao trước | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`), chưa mua |
+| `GET /recommend/related/{user_id}` | Lấy 3 sự kiện điểm cao nhất làm gốc. Điểm liên quan của ứng viên = Σ trọng_số_gốc × (3 nếu cùng thể loại + 2 nếu cùng nhà tổ chức + 1 nếu cùng thành phố + 10 × độ giống chữ do PostgreSQL tính). Trọng số gốc = điểm gốc / điểm gốc cao nhất | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
+| `GET /recommend/hot` | Số vé đã bán / số ngày đã mở bán (tối thiểu 1 ngày), lấy top | Chưa kết thúc, bỏ sự kiện điểm âm và sự kiện đã mua của user (nếu đã đăng nhập) |
 
 Sự kiện gốc ở nhóm "liên quan" **có thể đã kết thúc**: user vừa xem 1 concert đã diễn ra vẫn cho thấy họ thích concert. Còn sự kiện được gợi ý thì luôn phải chưa kết thúc.

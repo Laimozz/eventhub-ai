@@ -1,6 +1,8 @@
 # Cách tính điểm user thích 1 sự kiện (giải thích: docs/CONG_THUC_DIEM_YEU_THICH.md)
 #
 #   Xem sự kiện       : + VIEW_SCORE + điểm thưởng theo số giây xem (xem dưới MISCLICK_SECONDS giây chỉ được MISCLICK_SCORE)
+#   Bắt đầu đặt vé    : + CHECKOUT_SCORE
+#   Mua vé thành công : + BUY_SCORE, và đánh dấu "bought" = True
 #   Bỏ qua gợi ý      : - SKIP_MINUS_SCORE (sự kiện có trong phiên gợi ý mà user không bấm vào)
 #   Giảm theo ngày    : điểm bây giờ = điểm cũ * 0.5 ^ (số ngày đã qua / DAYS_TO_HALF_SCORE)
 #
@@ -14,7 +16,7 @@ import json
 # từ file: config.py - các con số để tính điểm và thư mục score
 from config import (
     VIEW_SCORE, VIEW_TIME_SCORE_MAX, VIEW_TIME_MAX_SECONDS, MISCLICK_SECONDS, MISCLICK_SCORE,
-    DAYS_TO_HALF_SCORE, SESSION_CLOSE_MINUTES, SKIP_MINUS_SCORE, SCORE_REMOVE_BELOW, SCORE_FOLDER,
+    CHECKOUT_SCORE, BUY_SCORE, DAYS_TO_HALF_SCORE, SESSION_CLOSE_MINUTES, SKIP_MINUS_SCORE, SCORE_REMOVE_BELOW, SCORE_FOLDER,
 )
 
 SECONDS_PER_DAY = 86400
@@ -36,13 +38,17 @@ def add_score(user_data, event_id, score, now_time):
     event_key = str(event_id)
     score_dict = user_data["scores"]
 
+    old_bought = False
     if event_key in score_dict:
         old_item = score_dict[event_key]
         old_score = reduce_score_by_time(old_item["value"], old_item["time"], now_time)
+        # Giữ lại dấu "đã mua" của lần trước (file cũ có thể chưa có khóa "bought")
+        if "bought" in old_item:
+            old_bought = old_item["bought"]
     else:
         old_score = 0.0
 
-    score_dict[event_key] = {"value": old_score + score, "time": now_time}
+    score_dict[event_key] = {"value": old_score + score, "time": now_time, "bought": old_bought}
 
 
 def get_view_score(view_seconds):
@@ -55,6 +61,18 @@ def get_view_score(view_seconds):
         used_seconds = VIEW_TIME_MAX_SECONDS
 
     return VIEW_SCORE + VIEW_TIME_SCORE_MAX * used_seconds / VIEW_TIME_MAX_SECONDS
+
+
+def get_action_score(log_data):
+    # Điểm cộng cho 1 hành động của user: VIEW tính theo số giây xem, CHECKOUT và BUY là điểm cố định
+    action = log_data["action"]
+    if action == "VIEW":
+        return get_view_score(log_data["view_seconds"])
+    if action == "CHECKOUT":
+        return CHECKOUT_SCORE
+    if action == "BUY":
+        return BUY_SCORE
+    return 0.0
 
 
 def close_old_sessions(user_data, now_time):
@@ -105,10 +123,15 @@ def update_user_with_logs(user_data, log_list):
                 "clicked": [],
             }
 
-        # --- Bước 3: log VIEW = user xem sự kiện -> cộng điểm, nếu bấm từ phiên gợi ý thì đánh dấu đã bấm ---
-        elif log_data["action"] == "VIEW":
-            score = get_view_score(log_data["view_seconds"])
+        # --- Bước 3: VIEW / CHECKOUT / BUY = user làm gì đó với 1 sự kiện -> cộng điểm ---
+        # Nếu hành động đến từ 1 phiên gợi ý thì đánh dấu sự kiện đó đã được bấm (không bị trừ điểm)
+        else:
+            score = get_action_score(log_data)
             add_score(user_data, log_data["event_id"], score, log_time)
+
+            if log_data["action"] == "BUY":
+                event_key = str(log_data["event_id"])
+                user_data["scores"][event_key]["bought"] = True
 
             session_id = log_data["session_id"]
             if session_id in user_data["sessions"]:
@@ -166,7 +189,7 @@ def write_user_file(user_data):
 
 
 def get_user_score_list(user_id, now_time):
-    # Trả về danh sách [điểm bây giờ, event_id] của user, điểm cao đứng trước
+    # Trả về danh sách [điểm bây giờ, event_id, đã mua hay chưa] của user, điểm cao đứng trước
     user_data = read_user_file(user_id)
     score_dict = user_data["scores"]
 
@@ -174,7 +197,12 @@ def get_user_score_list(user_id, now_time):
     for event_key in score_dict:
         score_item = score_dict[event_key]
         score_now = reduce_score_by_time(score_item["value"], score_item["time"], now_time)
-        score_list.append([score_now, int(event_key)])
+
+        bought = False
+        if "bought" in score_item:
+            bought = score_item["bought"]
+
+        score_list.append([score_now, int(event_key), bought])
 
     # Sắp xếp giảm dần theo điểm (số đầu tiên của mỗi cặp là điểm)
     score_list.sort(reverse=True)

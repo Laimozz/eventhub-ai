@@ -46,9 +46,9 @@ app = FastAPI(title="EventHub AI - Recommendation", lifespan=lifespan)
 
 class LogInput(BaseModel):
     user_id: int           # user_id phải là số, vì mình chia theo số dư
-    event_id: int          # sự kiện user vừa xem
-    action: str = "VIEW"   # hiện chỉ nhận VIEW
-    view_seconds: int = 0  # user ở lại trang chi tiết sự kiện bao nhiêu giây
+    event_id: int          # sự kiện user vừa tương tác
+    action: str = "VIEW"   # VIEW (xem), CHECKOUT (bắt đầu đặt vé), BUY (mua thành công)
+    view_seconds: int = 0  # chỉ dùng cho VIEW: user ở lại trang chi tiết sự kiện bao nhiêu giây
     session_id: str = ""   # mã phiên gợi ý nếu user bấm từ card gợi ý, bấm từ chỗ khác thì để trống
 
 

@@ -40,6 +40,14 @@ VIEW_TIME_MAX_SECONDS = 120  # xem từ 120 giây trở lên là được cộng
 MISCLICK_SECONDS = 3         # xem dưới 3 giây coi như bấm nhầm
 MISCLICK_SCORE = 0.2         # bấm nhầm chỉ được 0.2 điểm
 
+# Đặt vé và mua vé là quan tâm rất rõ ràng nên điểm cao hơn nhiều so với 1 lần xem (tối đa 3 điểm)
+CHECKOUT_SCORE = 4.0   # bắt đầu đặt vé (backend tạo booking PENDING), chưa chắc đã trả tiền
+BUY_SCORE = 10.0       # thanh toán thành công (booking PAID)
+
+# Sự kiện đã mua thì không gợi ý lại ở phần "đang quan tâm" và "đang hot" (user đã có vé rồi),
+# nhưng vẫn dùng làm sự kiện gốc để tìm sự kiện liên quan. Muốn vẫn hiện thì đổi thành False
+HIDE_BOUGHT_EVENTS = True
+
 # Điểm giảm dần theo ngày: cứ DAYS_TO_HALF_SCORE ngày thì điểm còn một nửa
 DAYS_TO_HALF_SCORE = 7
 
@@ -67,7 +75,10 @@ RELATED_SAME_WORD_SCORE = 10.0      # nhân với độ giống chữ trong tên
 HOT_MIN_DAYS = 1.0
 
 # Hành động user được phép gửi lên API /log
-ALLOWED_ACTION_LIST = ["VIEW"]
+#   VIEW     : xem trang chi tiết sự kiện (frontend gửi khi rời trang, kèm số giây xem)
+#   CHECKOUT : bắt đầu đặt vé (backend gửi khi tạo booking PENDING)
+#   BUY      : mua vé thành công (backend gửi 1 lần khi booking chuyển sang PAID)
+ALLOWED_ACTION_LIST = ["VIEW", "CHECKOUT", "BUY"]
 
 
 def make_folders():

@@ -9,21 +9,27 @@ Mục đích: dùng **cùng 1 chuỗi request**, tăng dần số request mỗi 
 
 Hai server cách cũ chỉ để so sánh khi bảo vệ đồ án, không dùng trong dự án. Cách có pool dùng để trả lời câu hỏi "sao không dùng pool kết nối cho nhanh?".
 
-## Kết quả lần chạy thử (máy 8 nhân, Windows, server + PostgreSQL + máy bắn tải chung 1 máy)
+## Kết quả 2 lần chạy thử (máy 8 nhân, Windows, server + PostgreSQL + máy bắn tải chung 1 máy)
+
+**Lần 2 (đã tắt bớt Docker, máy rảnh hơn):**
 
 | Mức tải | Cách cũ | Cách cũ có pool | Cách mới (stream) |
 |---|---|---|---|
-| 20 req/s | 45.5% thành công, p95 2312 ms | 100%, p95 31 ms | 100%, p95 31 ms |
-| 50 req/s | 3.0% | 100%, p95 30 ms | 100%, p95 30 ms |
-| 100 req/s | 0% | 92.1% (79 timeout), p95 2120 ms | 100%, p95 30 ms |
-| 200 req/s | 0% | 100%, p95 113 ms | 100%, p95 845 ms |
+| 20 req/s | 81% thành công | 100%, p95 25 ms | 100%, p95 25 ms |
+| 50 req/s | 100%, p95 179 ms | 100%, p95 25 ms | 100%, p95 24 ms |
+| 100 req/s | **27%** | 100%, p95 22 ms | 100%, p95 18 ms |
+| 200 req/s | **7%** | 100%, p95 22 ms | 100%, p95 20 ms |
 
-Kiểm tra dữ liệu cách mới: 3750/3750 log được worker xử lý, **điểm của cả 500 user khớp đúng** với điểm tự tính lại. Worker tính xong 5 giây sau khi ngừng bắn tải.
+**Lần 1 (Docker/WSL đang chạy, máy quá tải):** cách cũ 45% thành công ở 20 req/s và 0% từ 100 req/s. Cách có pool bị 79 timeout ở 100 req/s. Cách stream thành công 100% ở mọi mức, nhưng p95 lên 845 ms ở 200 req/s.
+
+Kiểm tra dữ liệu cách mới (cả 2 lần): 3750/3750 log được worker xử lý, **điểm của cả 500 user khớp đúng** với điểm tự tính lại.
 
 Đọc kết quả cho đúng:
-- **Cách cũ (mỗi log mở 1 kết nối) sập ngay từ 20 req/s.** Đây là cách code cũ đang làm, chứng minh rõ ghi log user thẳng vào DB sẽ bị timeout.
-- **Cách có pool chịu được tốt hơn nhiều**, nhưng vẫn có lúc bị timeout (mức 100 req/s), mỗi log vẫn chiếm 1 kết nối DB và 1 lần COMMIT. Kết quả của cách này dao động giữa các lần chạy.
-- **Cách mới không có timeout ở mọi mức**, không dùng kết nối DB nào cho log user, nên DB được để dành cho việc khác (đặt vé, thanh toán). p95 ở 200 req/s tăng lên vì máy chạy thử bị quá tải (xem phần lưu ý), nhưng vẫn dưới giới hạn 2 giây.
+- **Cách cũ (mỗi log mở 1 kết nối, đúng như code cũ) bị timeout nặng** ở cả 2 lần chạy. Đây là điều bài test chứng minh rõ nhất.
+- **Cách có pool và cách stream gần như HÒA nhau** về thời gian trả lời khi máy rảnh. Ở mức tải này, giới hạn chung của cả 2 là server Python (uvicorn), chưa phải DB. Vì vậy **không nên nói stream nhanh hơn pool** khi trình bày.
+- Điểm hơn thật của stream so với pool, mà bảng trên chưa đo:
+  1. **Không dùng kết nối DB nào cho log user.** Pool giữ 20 kết nối và ghi mọi dòng log vào DB, giành DB với việc đặt vé, thanh toán.
+  2. **Điểm đã được tính sẵn.** Với cách ghi DB, mỗi lần gợi ý phải đọc lại toàn bộ log của user từ bảng log (bảng phình to rất nhanh) rồi mới tính điểm.
 - Kết quả thay đổi theo máy và theo việc máy đang chạy gì khác. Nên chạy 2 đến 3 lần và trình bày lần tiêu biểu.
 
 ## Cách chạy

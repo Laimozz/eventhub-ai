@@ -7,6 +7,8 @@ import aiohttp
 import asyncio
 # thư viện chuẩn Python: random - tạo dữ liệu giả
 import random
+# thư viện chuẩn Python: time - đồng hồ chính xác (perf_counter) để đo thời gian trả lời
+import time
 # từ file: test_config.py - số user, số sự kiện, thời gian chờ tối đa, số kết nối tối đa
 from test_config import NUMBER_OF_TEST_USER, NUMBER_OF_TEST_EVENT, REQUEST_TIMEOUT_SECONDS, MAX_OPEN_CONNECTIONS
 
@@ -33,9 +35,9 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
     # Gửi 1 request và ghi lại kết quả.
     # Thời gian trả lời tính từ LÚC LẼ RA PHẢI GỬI (theo lịch), nên nếu server chậm làm request phải xếp hàng
     # thì thời gian xếp hàng cũng được tính (đúng với cảm nhận của user thật).
-    # hàm thư viện asyncio: lấy đồng hồ của vòng lặp
-    loop = asyncio.get_running_loop()
-    start_time = loop.time()
+    # Dùng time.perf_counter (chính xác tới micro giây). Không dùng đồng hồ của asyncio vì trên Windows nó chỉ chính xác khoảng 15 ms
+    # hàm thư viện time: lấy đồng hồ chính xác
+    start_time = time.perf_counter()
     client_lag = start_time - scheduled_time   # máy bắn tải gửi trễ so với lịch bao lâu (để biết máy bắn tải có bị quá tải không)
 
     status = "OK"
@@ -53,7 +55,7 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
     except aiohttp.ClientError:
         status = "CONNECTION_ERROR"
 
-    end_time = loop.time()
+    end_time = time.perf_counter()
     result_list.append({
         "user_id": payload["user_id"],
         "view_seconds": payload["view_seconds"],
@@ -71,14 +73,13 @@ async def run_one_level_async(url, payload_list, request_per_second):
     connector = aiohttp.TCPConnector(limit=MAX_OPEN_CONNECTIONS)
 
     async with aiohttp.ClientSession(connector=connector) as session:
-        loop = asyncio.get_running_loop()
-        level_start_time = loop.time()
+        level_start_time = time.perf_counter()
         task_list = []
 
         for request_index in range(len(payload_list)):
             # Request thứ i phải gửi ở giây thứ i / request_per_second
             scheduled_time = level_start_time + request_index / request_per_second
-            wait_seconds = scheduled_time - loop.time()
+            wait_seconds = scheduled_time - time.perf_counter()
             if wait_seconds > 0:
                 # hàm thư viện asyncio: ngủ cho tới đúng lịch gửi
                 await asyncio.sleep(wait_seconds)

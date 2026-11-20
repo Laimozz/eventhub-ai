@@ -9,3 +9,7 @@ venv/
 # Du lieu log va diem cua user (sinh ra khi chay)
 log_data/
 ai_service/log_data/
+
+# Du lieu va ket qua sinh ra khi chay e2e test
+e2e_test/run_data/
+e2e_test/results/

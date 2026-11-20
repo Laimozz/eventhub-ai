@@ -21,12 +21,14 @@ Gợi ý:     GET /recommend/... -> đọc file điểm của user + đọc sự
 | `config.py` | Mọi con số cấu hình: số thread, cỡ lô, hệ số công thức điểm, hệ số gợi ý, kết nối DB |
 | `log_queue.py` | Hàng đợi RAM, thread gom lô, chia log theo user_id, ghi file |
 | `main.py` | API nhận log và 3 API gợi ý |
-| `worker.py` | Bật `NUMBER_OF_PART` thread, đọc file lô, cập nhật file điểm của user |
+| `worker.py` | Bật `NUMBER_OF_PART` thread, đọc file lô, tính điểm trên RAM, cứ `SCORE_SAVE_SECONDS` giây ghi file điểm của user 1 lần |
 | `score.py` | Công thức điểm yêu thích, phiên gợi ý, đọc/ghi file điểm |
 | `recommend.py` | 3 thành phần gợi ý |
 | `db.py` | Các câu SELECT tới PostgreSQL |
 
 Công thức chi tiết: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU_THICH.md)
+
+So sánh hiệu năng với cách ghi log thẳng vào DB: [e2e_test/README.md](e2e_test/README.md)
 
 ## Cách chạy (Windows)
 

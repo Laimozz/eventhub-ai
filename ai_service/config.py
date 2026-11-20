@@ -19,6 +19,9 @@ FLUSH_SECONDS = 2        # hoặc sau 2 giây (nếu có log chờ) thì ghi fil
 
 # ====== WORKER ======
 WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
+# Worker tính điểm trên RAM, cứ SCORE_SAVE_SECONDS giây mới ghi file điểm 1 lần (mỗi user 1 file).
+# Số càng lớn thì càng ít ghi file (nhẹ máy) nhưng API gợi ý thấy điểm mới chậm hơn bấy nhiêu giây.
+SCORE_SAVE_SECONDS = 3
 
 # ====== DATABASE (chỉ ĐỌC sự kiện và vé, KHÔNG ghi log user vào DB) ======
 DB_CONFIG = {

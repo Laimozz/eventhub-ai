@@ -13,6 +13,8 @@
 import os
 # thư viện chuẩn Python: json - đọc/ghi file điểm dạng JSON
 import json
+# thư viện chuẩn Python: time - chờ 1 chút rồi thử lại khi file đang bị chương trình khác mở
+import time
 # từ file: config.py - các con số để tính điểm và thư mục score
 from config import (
     VIEW_SCORE, VIEW_TIME_SCORE_MAX, VIEW_TIME_MAX_SECONDS, MISCLICK_SECONDS, MISCLICK_SCORE,
@@ -20,6 +22,10 @@ from config import (
 )
 
 SECONDS_PER_DAY = 86400
+
+# Đổi tên file điểm bị lỗi (Windows: file đang bị mở) thì thử lại bấy nhiêu lần, mỗi lần cách nhau bấy nhiêu giây
+REPLACE_TRY_COUNT = 20
+REPLACE_WAIT_SECONDS = 0.05
 
 
 def reduce_score_by_time(score, from_time, to_time):
@@ -184,7 +190,18 @@ def write_user_file(user_data):
         # hàm thư viện json: ghi dict ra file JSON
         json.dump(user_data, file, ensure_ascii=False)
 
-    # hàm thư viện os: đổi tên file (thay file cũ trong 1 bước)
+    # Trên Windows, nếu chương trình khác đang mở file (API đang đọc, phần mềm diệt virus đang quét)
+    # thì đổi tên bị báo PermissionError. Khi đó chờ 1 chút rồi thử lại, tối đa REPLACE_TRY_COUNT lần.
+    for try_number in range(REPLACE_TRY_COUNT):
+        try:
+            # hàm thư viện os: đổi tên file (thay file cũ trong 1 bước)
+            os.replace(temp_path, file_path)
+            return
+        except PermissionError:
+            # hàm thư viện time: chờ 1 chút cho chương trình kia đóng file
+            time.sleep(REPLACE_WAIT_SECONDS)
+
+    # Thử hết số lần mà vẫn lỗi thì báo lỗi ra ngoài (worker sẽ thử lại cả file lô sau)
     os.replace(temp_path, file_path)
 
 

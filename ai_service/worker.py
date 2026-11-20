@@ -11,14 +11,15 @@ import threading
 import time
 # thư viện chuẩn Python: json - đổi chuỗi trong file thành dict
 import json
-# từ file: config.py - số phần chia, thư mục pending/done, thời gian nghỉ, hàm make_folders (tạo thư mục)
-from config import NUMBER_OF_PART, PENDING_FOLDER, DONE_FOLDER, WORKER_SLEEP_SECONDS, make_folders
+# từ file: config.py - số phần chia, thư mục pending/done, thời gian nghỉ, chu kỳ ghi điểm, hàm make_folders (tạo thư mục)
+from config import NUMBER_OF_PART, PENDING_FOLDER, DONE_FOLDER, WORKER_SLEEP_SECONDS, SCORE_SAVE_SECONDS, make_folders
 # từ file: score.py - đọc/ghi file điểm của user, cập nhật điểm từ log, xóa điểm quá nhỏ
 from score import read_user_file, write_user_file, update_user_with_logs, remove_small_scores
 
 
-def update_scores_from_batch(log_list, file_name):
-    # Cập nhật file điểm cho từng user có trong lô log này
+def update_scores_from_batch(log_list, file_name, user_cache):
+    # Tính điểm từ 1 lô log vào user_cache (điểm nằm trên RAM, CHƯA ghi file).
+    # Ghi file để sau, gom nhiều lô 1 lần (hàm save_user_cache), để không phải ghi lại file của user sau mỗi lô.
 
     # --- Bước 1: gom log theo user_id (giữ nguyên thứ tự thời gian) ---
     user_log_dict = {}
@@ -28,18 +29,36 @@ def update_scores_from_batch(log_list, file_name):
             user_log_dict[user_id] = []
         user_log_dict[user_id].append(log_data)
 
-    # --- Bước 2: mỗi user đọc file điểm 1 lần, tính hết log, ghi lại 1 lần ---
-    now_time = time.time()
+    # --- Bước 2: mỗi user lấy điểm từ RAM (chưa có thì đọc file 1 lần), tính hết log của lô này ---
     for user_id in user_log_dict:
-        user_data = read_user_file(user_id)
+        if user_id not in user_cache:
+            user_cache[user_id] = read_user_file(user_id)
+        user_data = user_cache[user_id]
 
         # Nếu lô này đã được tính cho user rồi (worker từng bị tắt giữa chừng) thì bỏ qua, tránh cộng điểm 2 lần.
         # Tên file lô có dạng batch_<thời gian>.batch nên so sánh tên là so sánh thời gian
         if user_data["last_batch_name"] < file_name:
             update_user_with_logs(user_data, user_log_dict[user_id])
-            remove_small_scores(user_data, now_time)
             user_data["last_batch_name"] = file_name
-            write_user_file(user_data)
+
+
+def save_user_cache(user_cache, waiting_batch_list, pending_part_folder, done_part_folder):
+    # Ghi điểm trên RAM ra file (mỗi user 1 lần), xong mới chuyển các file lô đã tính sang thư mục done.
+    # Nếu worker bị tắt trước bước này thì file lô vẫn còn trong pending, lần chạy sau tính lại (không mất log).
+
+    # --- Bước 1: ghi file điểm của từng user ---
+    now_time = time.time()
+    for user_id in user_cache:
+        user_data = user_cache[user_id]
+        remove_small_scores(user_data, now_time)
+        write_user_file(user_data)
+
+    # --- Bước 2: chuyển các file lô đã tính sang done ---
+    for file_name in waiting_batch_list:
+        file_path = os.path.join(pending_part_folder, file_name)
+        done_path = os.path.join(done_part_folder, file_name)
+        # hàm thư viện os: chuyển file sang thư mục khác
+        os.replace(file_path, done_path)
 
 
 def worker_loop(part_number):
@@ -48,47 +67,50 @@ def worker_loop(part_number):
     done_part_folder = os.path.join(DONE_FOLDER, "part_" + str(part_number))
     thread_name = "thread " + str(part_number)
 
+    user_cache = {}           # điểm của các user đã tính nhưng chưa ghi file
+    waiting_batch_list = []   # các file lô đã tính vào user_cache nhưng chưa chuyển sang done
+    last_save_time = time.time()
+
     while True:
-        # --- Giai đoạn 1: lọc ra các file .batch đang chờ ---
+        # --- Giai đoạn 1: lọc ra các file .batch đang chờ (bỏ file .tmp đang ghi dở và file đã tính rồi) ---
         # hàm thư viện os: lấy tên tất cả file trong thư mục
         all_name_list = os.listdir(pending_part_folder)
-
         batch_name_list = []
         for name in all_name_list:
-            # Bỏ file .tmp (đang ghi dở), chỉ lấy file .batch (đã ghi xong)
             if name.endswith(".batch"):
-                batch_name_list.append(name)
-
+                if name not in waiting_batch_list:
+                    batch_name_list.append(name)
         # Sắp xếp theo tên để xử lý file cũ trước
         batch_name_list.sort()
 
-        # --- Giai đoạn 2: xử lý từng file đã lọc ---
+        # --- Giai đoạn 2: tính điểm từng file vào RAM ---
+        for file_name in batch_name_list:
+            log_list = []
+            with open(os.path.join(pending_part_folder, file_name), "r", encoding="utf-8") as file:
+                for line in file:
+                    line = line.strip()
+                    if line != "":
+                        # hàm thư viện json: đổi 1 dòng chữ thành dict
+                        log_list.append(json.loads(line))
+            update_scores_from_batch(log_list, file_name, user_cache)
+            waiting_batch_list.append(file_name)
+
+        # --- Giai đoạn 3: cứ SCORE_SAVE_SECONDS giây ghi điểm ra file 1 lần ---
+        if len(waiting_batch_list) > 0 and time.time() - last_save_time >= SCORE_SAVE_SECONDS:
+            # Có lỗi thì KHÔNG để thread chết: bỏ điểm trên RAM, để nguyên file lô trong pending, lần sau tính lại.
+            # User nào đã được ghi xong thì lần sau tự bỏ qua nhờ last_batch_name, nên không bị cộng 2 lần.
+            try:
+                save_user_cache(user_cache, waiting_batch_list, pending_part_folder, done_part_folder)
+                print(thread_name, "ghi điểm", len(user_cache), "user từ", len(waiting_batch_list), "file lô")
+            except OSError as error:
+                print(thread_name, "lỗi khi ghi điểm:", error, "- sẽ thử lại")
+            user_cache = {}
+            waiting_batch_list = []
+            last_save_time = time.time()
+
         if len(batch_name_list) == 0:
-            # Không có việc thì nghỉ rồi hỏi lại
+            # Không có file mới thì nghỉ rồi hỏi lại
             time.sleep(WORKER_SLEEP_SECONDS)
-        else:
-            for file_name in batch_name_list:
-                file_path = os.path.join(pending_part_folder, file_name)
-
-                # Đọc file: mỗi dòng là 1 log
-                log_list = []
-                with open(file_path, "r", encoding="utf-8") as file:
-                    for line in file:
-                        line = line.strip()
-                        if line != "":
-                            # hàm thư viện json: đổi 1 dòng chữ thành dict
-                            log_data = json.loads(line)
-                            log_list.append(log_data)
-
-                # ===== Cập nhật điểm của user (không ghi DB) =====
-                update_scores_from_batch(log_list, file_name)
-                print(thread_name, "xử lý", len(log_list), "log từ file", file_name)
-                # =================================================
-
-                # Xử lý xong thì chuyển file sang thư mục done
-                done_path = os.path.join(done_part_folder, file_name)
-                # hàm thư viện os: chuyển file sang thư mục khác
-                os.replace(file_path, done_path)
 
 
 # ====== Chạy chương trình ======

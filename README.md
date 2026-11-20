@@ -50,7 +50,7 @@ Quy ước:
 ### `POST /log`: ghi 1 lượt xem sự kiện
 
 ```json
-{ "user_id": 5, "event_id": 34, "action": "VIEW", "dwell_seconds": 45, "session_id": "" }
+{ "user_id": 5, "event_id": 34, "action": "VIEW", "view_seconds": 45, "session_id": "" }
 ```
 
 - Gửi khi user rời trang chi tiết sự kiện, kèm số giây đã xem.

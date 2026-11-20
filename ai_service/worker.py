@@ -1,7 +1,7 @@
 # Chạy: python worker.py
 # Chỉ mở 1 cửa sổ worker. Chương trình tự bật NUMBER_OF_PART thread,
 # thread số N chỉ xử lý file trong thư mục part_N (user_id chia NUMBER_OF_PART dư N).
-# Log user KHÔNG ghi vào DB: worker đọc lô log rồi cập nhật file điểm yêu thích score/user_<id>.json
+# Log user KHÔNG ghi vào DB: worker đọc lô log rồi cập nhật file điểm score/user_<id>.json
 
 # thư viện chuẩn Python: os - làm việc với file và đường dẫn
 import os
@@ -13,11 +13,11 @@ import time
 import json
 # từ file: config.py - số phần chia, thư mục pending/done, thời gian nghỉ, hàm make_folders (tạo thư mục)
 from config import NUMBER_OF_PART, PENDING_FOLDER, DONE_FOLDER, WORKER_SLEEP_SECONDS, make_folders
-# từ file: score.py - đọc/ghi file điểm của user, áp dụng log vào điểm, xóa điểm quá nhỏ
-from score import load_user_data, save_user_data, apply_logs_to_user, remove_small_scores
+# từ file: score.py - đọc/ghi file điểm của user, cập nhật điểm từ log, xóa điểm quá nhỏ
+from score import read_user_file, write_user_file, update_user_with_logs, remove_small_scores
 
 
-def update_scores_from_log_list(log_list, file_name):
+def update_scores_from_batch(log_list, file_name):
     # Cập nhật file điểm cho từng user có trong lô log này
 
     # --- Bước 1: gom log theo user_id (giữ nguyên thứ tự thời gian) ---
@@ -28,18 +28,18 @@ def update_scores_from_log_list(log_list, file_name):
             user_log_dict[user_id] = []
         user_log_dict[user_id].append(log_data)
 
-    # --- Bước 2: mỗi user đọc file điểm 1 lần, áp dụng hết log, ghi lại 1 lần ---
+    # --- Bước 2: mỗi user đọc file điểm 1 lần, tính hết log, ghi lại 1 lần ---
     now_time = time.time()
     for user_id in user_log_dict:
-        user_data = load_user_data(user_id)
+        user_data = read_user_file(user_id)
 
-        # Nếu lô này đã được áp dụng cho user (worker từng bị tắt giữa chừng) thì bỏ qua, tránh cộng điểm 2 lần
-        # Tên file lô có dạng batch_<thời gian ns>.batch nên so sánh chuỗi là so sánh thời gian
+        # Nếu lô này đã được tính cho user rồi (worker từng bị tắt giữa chừng) thì bỏ qua, tránh cộng điểm 2 lần.
+        # Tên file lô có dạng batch_<thời gian>.batch nên so sánh tên là so sánh thời gian
         if user_data["last_batch_name"] < file_name:
-            apply_logs_to_user(user_data, user_log_dict[user_id])
+            update_user_with_logs(user_data, user_log_dict[user_id])
             remove_small_scores(user_data, now_time)
             user_data["last_batch_name"] = file_name
-            save_user_data(user_data)
+            write_user_file(user_data)
 
 
 def worker_loop(part_number):
@@ -80,10 +80,10 @@ def worker_loop(part_number):
                             log_data = json.loads(line)
                             log_list.append(log_data)
 
-                # ===== Cập nhật điểm yêu thích (không ghi DB) =====
-                update_scores_from_log_list(log_list, file_name)
+                # ===== Cập nhật điểm của user (không ghi DB) =====
+                update_scores_from_batch(log_list, file_name)
                 print(thread_name, "xử lý", len(log_list), "log từ file", file_name)
-                # ==================================================
+                # =================================================
 
                 # Xử lý xong thì chuyển file sang thư mục done
                 done_path = os.path.join(done_part_folder, file_name)

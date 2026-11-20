@@ -10,7 +10,7 @@ NUMBER_OF_PART = 4
 BASE_FOLDER = os.getenv("LOG_DATA_FOLDER", "log_data")
 PENDING_FOLDER = os.path.join(BASE_FOLDER, "pending")  # file lô đang chờ xử lý
 DONE_FOLDER = os.path.join(BASE_FOLDER, "done")        # file lô đã xử lý xong (giữ lại để xem lại log gốc)
-SCORE_FOLDER = os.path.join(BASE_FOLDER, "score")      # mỗi user 1 file điểm yêu thích: user_<id>.json
+SCORE_FOLDER = os.path.join(BASE_FOLDER, "score")      # mỗi user 1 file điểm: user_<id>.json
 
 # ====== HÀNG ĐỢI RAM ======
 QUEUE_MAX_SIZE = 10000   # đầy thì API trả lỗi 503, tránh tràn RAM
@@ -20,7 +20,7 @@ FLUSH_SECONDS = 2        # hoặc sau 2 giây (nếu có log chờ) thì ghi fil
 # ====== WORKER ======
 WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
 
-# ====== DATABASE (chỉ ĐỌC sự kiện, vé; KHÔNG ghi log user vào DB) ======
+# ====== DATABASE (chỉ ĐỌC sự kiện và vé, KHÔNG ghi log user vào DB) ======
 DB_CONFIG = {
     "host": os.getenv("DB_HOST", "localhost"),
     "port": int(os.getenv("DB_PORT", "5433")),
@@ -29,41 +29,41 @@ DB_CONFIG = {
     "password": os.getenv("DB_PASSWORD", "123456"),
 }
 
-# Trạng thái sự kiện được phép gợi ý (cùng với điều kiện end_time > bây giờ)
+# Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
 ACTIVE_EVENT_STATUS_LIST = ["APPROVED", "ONGOING"]
 
-# ====== CÔNG THỨC ĐIỂM YÊU THÍCH (xem docs/CONG_THUC_DIEM_YEU_THICH.md) ======
-# Điểm 1 lần VIEW = VIEW_POINT + DWELL_POINT_MAX * min(dwell, DWELL_MAX_SECONDS) / DWELL_MAX_SECONDS
-VIEW_POINT = 1.0            # điểm cố định cho 1 lần mở trang chi tiết sự kiện
-DWELL_POINT_MAX = 2.0       # điểm thưởng tối đa khi xem lâu
-DWELL_MAX_SECONDS = 120     # xem từ 120 giây trở lên thì được đủ điểm thưởng
-BOUNCE_SECONDS = 3          # xem dưới 3 giây coi như bấm nhầm
-BOUNCE_POINT = 0.2          # điểm cho lần bấm nhầm
+# ====== CÁCH TÍNH ĐIỂM (giải thích: docs/CONG_THUC_DIEM_YEU_THICH.md) ======
+# Điểm 1 lần xem = VIEW_SCORE + VIEW_TIME_SCORE_MAX * min(số giây xem, VIEW_TIME_MAX_SECONDS) / VIEW_TIME_MAX_SECONDS
+VIEW_SCORE = 1.0             # mở trang chi tiết sự kiện là được 1 điểm
+VIEW_TIME_SCORE_MAX = 2.0    # xem lâu được cộng thêm, nhiều nhất 2 điểm
+VIEW_TIME_MAX_SECONDS = 120  # xem từ 120 giây trở lên là được cộng đủ 2 điểm
+MISCLICK_SECONDS = 3         # xem dưới 3 giây coi như bấm nhầm
+MISCLICK_SCORE = 0.2         # bấm nhầm chỉ được 0.2 điểm
 
-# Điểm giảm dần theo thời gian: cứ HALF_LIFE_DAYS ngày thì điểm còn một nửa
-HALF_LIFE_DAYS = 7
+# Điểm giảm dần theo ngày: cứ DAYS_TO_HALF_SCORE ngày thì điểm còn một nửa
+DAYS_TO_HALF_SCORE = 7
 
-# Phiên gợi ý: sau SESSION_CLOSE_MINUTES phút thì đóng phiên,
-# sự kiện nào được gợi ý mà user không bấm vào thì bị trừ SKIP_PENALTY điểm
+# Phiên gợi ý: sau SESSION_CLOSE_MINUTES phút thì đóng phiên.
+# Sự kiện nào được gợi ý mà user không bấm vào thì bị trừ SKIP_MINUS_SCORE điểm
 SESSION_CLOSE_MINUTES = 30
-SKIP_PENALTY = 0.3
+SKIP_MINUS_SCORE = 0.3
 
-# Điểm (sau khi giảm theo thời gian) nhỏ hơn mức này thì xóa khỏi file cho gọn
+# Điểm (sau khi đã giảm theo ngày) gần bằng 0 hơn mức này thì xóa khỏi file cho gọn
 SCORE_REMOVE_BELOW = 0.05
 
 # ====== GỢI Ý ======
-DEFAULT_TOP_K = 6             # số sự kiện trả về mặc định cho mỗi thành phần
-MIN_INTEREST_SCORE = 0.5      # điểm tối thiểu để coi là "đang quan tâm"
-RELATED_SEED_COUNT = 3        # lấy 3 sự kiện quan tâm nhất làm gốc để tìm sự kiện liên quan
-RELATED_CANDIDATE_LIMIT = 50  # mỗi sự kiện gốc lấy tối đa 50 ứng viên liên quan từ DB
+DEFAULT_TOP_K = 6              # mỗi API trả về bao nhiêu sự kiện nếu không truyền top_k
+MIN_INTEREST_SCORE = 0.5       # điểm từ mức này trở lên mới coi là "đang quan tâm"
+RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất làm gốc để tìm sự kiện liên quan
+RELATED_MAX_FROM_DB = 50       # mỗi sự kiện gốc lấy tối đa 50 sự kiện liên quan từ DB
 
-# Điểm liên quan giữa 1 sự kiện gốc và 1 sự kiện ứng viên
-RELATED_CATEGORY_POINT = 3.0   # cùng thể loại
-RELATED_ORGANIZER_POINT = 2.0  # cùng nhà tổ chức
-RELATED_CITY_POINT = 1.0       # cùng thành phố
-RELATED_TEXT_POINT = 10.0      # nhân với độ giống chữ (ts_rank của PostgreSQL, thường 0 đến 0.1)
+# Điểm giống nhau giữa sự kiện gốc và 1 sự kiện khác
+RELATED_SAME_CATEGORY_SCORE = 3.0   # cùng thể loại
+RELATED_SAME_ORGANIZER_SCORE = 2.0  # cùng nhà tổ chức
+RELATED_SAME_CITY_SCORE = 1.0       # cùng thành phố
+RELATED_SAME_WORD_SCORE = 10.0      # nhân với độ giống chữ trong tên/mô tả (PostgreSQL tính, thường 0 đến 0.1)
 
-# Sự kiện hot = số vé đã bán / số ngày đã mở bán (tối thiểu HOT_MIN_DAYS ngày, tránh chia cho số quá nhỏ)
+# Sự kiện hot = số vé đã bán / số ngày đã mở bán (ít nhất HOT_MIN_DAYS ngày, tránh chia cho số quá nhỏ)
 HOT_MIN_DAYS = 1.0
 
 # Hành động user được phép gửi lên API /log

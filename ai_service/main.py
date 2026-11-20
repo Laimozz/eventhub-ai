@@ -12,14 +12,14 @@ import queue
 import threading
 # thư viện chuẩn Python: time - lấy thời gian nhận log
 import time
-# thư viện chuẩn Python: uuid - tạo mã phiên gợi ý không trùng
+# thư viện chuẩn Python: uuid - tạo mã phiên gợi ý không bị trùng
 import uuid
 # từ file: config.py - hàm make_folders (tạo thư mục), số gợi ý mặc định, danh sách hành động hợp lệ
 from config import make_folders, DEFAULT_TOP_K, ALLOWED_ACTION_LIST
 # từ file: log_queue.py - log_queue (hàng đợi RAM), stop_event (cờ dừng), writer_loop (việc của thread ghi file)
 from log_queue import log_queue, stop_event, writer_loop
-# từ file: recommend.py - 3 thành phần gợi ý
-from recommend import get_interest_event_list, get_related_event_list, get_hot_event_list
+# từ file: recommend.py - 3 phần gợi ý
+from recommend import get_interested_events, get_related_events, get_hot_events
 
 
 @asynccontextmanager
@@ -45,14 +45,14 @@ app = FastAPI(title="EventHub AI - Recommendation", lifespan=lifespan)
 
 
 class LogInput(BaseModel):
-    user_id: int            # user_id phải là số, vì mình chia theo số dư
-    event_id: int           # sự kiện user vừa xem
-    action: str = "VIEW"    # hiện chỉ nhận VIEW
-    dwell_seconds: int = 0  # user ở lại trang chi tiết bao nhiêu giây
-    session_id: str = ""    # mã phiên gợi ý nếu user bấm từ card gợi ý, bấm từ chỗ khác thì để trống
+    user_id: int           # user_id phải là số, vì mình chia theo số dư
+    event_id: int          # sự kiện user vừa xem
+    action: str = "VIEW"   # hiện chỉ nhận VIEW
+    view_seconds: int = 0  # user ở lại trang chi tiết sự kiện bao nhiêu giây
+    session_id: str = ""   # mã phiên gợi ý nếu user bấm từ card gợi ý, bấm từ chỗ khác thì để trống
 
 
-def put_log_to_queue(log_data):
+def add_log_to_queue(log_data):
     # Bỏ log vào hàng đợi RAM. Trả về True nếu bỏ vào được, False nếu hàng đợi đầy
     try:
         # hàm thư viện queue: bỏ log vào hàng đợi, đầy thì báo lỗi ngay, không chờ
@@ -62,8 +62,8 @@ def put_log_to_queue(log_data):
     return True
 
 
-def create_recommend_session(user_id, event_list):
-    # Tạo phiên gợi ý: ghi lại những sự kiện đã hiển thị cho user (đi qua hàng đợi, không ghi DB)
+def create_session(user_id, event_list):
+    # Tạo phiên gợi ý: ghi lại những sự kiện vừa cho user xem (log SHOW, đi qua hàng đợi, không ghi DB).
     # Sau SESSION_CLOSE_MINUTES phút, sự kiện nào trong phiên không được bấm sẽ bị trừ điểm
     if user_id <= 0:
         return ""
@@ -74,18 +74,18 @@ def create_recommend_session(user_id, event_list):
     for event_data in event_list:
         shown_event_id_list.append(event_data["id"])
 
-    # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi hex 32 ký tự
+    # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi 32 ký tự
     session_id = uuid.uuid4().hex
     log_data = {
         "user_id": user_id,
-        "action": "IMPRESSION",
+        "action": "SHOW",
         "session_id": session_id,
         "shown_event_ids": shown_event_id_list,
         "time": time.time(),
     }
 
     # Hàng đợi đầy thì vẫn trả gợi ý cho user, chỉ là phiên này không được tính
-    if put_log_to_queue(log_data) == False:
+    if add_log_to_queue(log_data) == False:
         return ""
     return session_id
 
@@ -99,22 +99,22 @@ def receive_log(log_input: LogInput):
     if log_input.action not in ALLOWED_ACTION_LIST:
         raise HTTPException(status_code=400, detail="action không hợp lệ")
 
-    dwell_seconds = log_input.dwell_seconds
-    if dwell_seconds < 0:
-        dwell_seconds = 0
+    view_seconds = log_input.view_seconds
+    if view_seconds < 0:
+        view_seconds = 0
 
     # --- Bước 2: đổi thành dict gọn, thêm thời gian nhận ---
     log_data = {
         "user_id": log_input.user_id,
         "action": log_input.action,
         "event_id": log_input.event_id,
-        "dwell_seconds": dwell_seconds,
+        "view_seconds": view_seconds,
         "session_id": log_input.session_id,
         "time": time.time(),
     }
 
-    # --- Bước 3: bỏ vào hàng đợi RAM, không ghi file/DB ở đây nên trả lời rất nhanh ---
-    if put_log_to_queue(log_data) == False:
+    # --- Bước 3: bỏ vào hàng đợi RAM, không ghi file hay DB ở đây nên trả lời rất nhanh ---
+    if add_log_to_queue(log_data) == False:
         raise HTTPException(status_code=503, detail="Hàng đợi đầy, thử lại sau")
     return {"status": "queued"}
 
@@ -126,30 +126,30 @@ def get_queue_size():
 
 
 @app.get("/recommend/interest/{user_id}")
-def recommend_interest_events(user_id: int, top_k: int = DEFAULT_TOP_K):
-    # Thành phần 1: sự kiện user đang quan tâm (chưa kết thúc)
+def suggest_interested_events(user_id: int, top_k: int = DEFAULT_TOP_K):
+    # Phần 1: sự kiện user đang quan tâm (chưa kết thúc)
     if user_id <= 0:
         return {"user_id": user_id, "session_id": "", "event_list": []}
 
-    event_list = get_interest_event_list(user_id, top_k, time.time())
-    session_id = create_recommend_session(user_id, event_list)
+    event_list = get_interested_events(user_id, top_k, time.time())
+    session_id = create_session(user_id, event_list)
     return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
 
 
 @app.get("/recommend/related/{user_id}")
-def recommend_related_events(user_id: int, top_k: int = DEFAULT_TOP_K):
-    # Thành phần 2: sự kiện liên quan tới sự kiện user đang quan tâm (chưa kết thúc)
+def suggest_related_events(user_id: int, top_k: int = DEFAULT_TOP_K):
+    # Phần 2: sự kiện liên quan tới sự kiện user đang quan tâm (chưa kết thúc)
     if user_id <= 0:
         return {"user_id": user_id, "session_id": "", "event_list": []}
 
-    event_list = get_related_event_list(user_id, top_k, time.time())
-    session_id = create_recommend_session(user_id, event_list)
+    event_list = get_related_events(user_id, top_k, time.time())
+    session_id = create_session(user_id, event_list)
     return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
 
 
 @app.get("/recommend/hot")
-def recommend_hot_events(user_id: int = 0, top_k: int = DEFAULT_TOP_K):
-    # Thành phần 3: sự kiện đang hot (vé bán / số ngày mở bán), khách chưa đăng nhập cũng xem được
-    event_list = get_hot_event_list(user_id, top_k, time.time())
-    session_id = create_recommend_session(user_id, event_list)
+def suggest_hot_events(user_id: int = 0, top_k: int = DEFAULT_TOP_K):
+    # Phần 3: sự kiện đang hot (vé đã bán / số ngày mở bán), khách chưa đăng nhập cũng xem được
+    event_list = get_hot_events(user_id, top_k, time.time())
+    session_id = create_session(user_id, event_list)
     return {"user_id": user_id, "session_id": session_id, "event_list": event_list}

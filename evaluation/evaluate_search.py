@@ -30,8 +30,8 @@ from config import EMBEDDING_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WE
 from db import get_event_texts, run_query
 # từ file: ai_service/embedding.py - mã hóa sự kiện, mã hóa câu tìm kiếm, ghép thông tin sự kiện thành chữ
 from embedding import encode_passages, encode_query, make_event_text
-# từ file: ai_service/vector_store.py - đưa vector vào kho, lấy vector, tìm vector giống nhất
-from vector_store import upsert_vectors, get_vector, find_similar
+# từ file: ai_service/vector_store.py - đưa vector vào kho, lấy vector, tìm vector giống nhất (gốc / đã trừ trung bình)
+from vector_store import upsert_vectors, get_vector, find_similar, get_centered_vector, find_similar_events
 # từ file: ai_service/recommend.py - xếp hạng theo vector, theo từ khóa, gộp RRF
 from recommend import rank_by_vector, rank_by_keyword, merge_by_rrf
 
@@ -127,8 +127,9 @@ def evaluate_search(query_list):
     return total_by_method, median_ms
 
 
-def evaluate_related(event_row_list):
-    # Với mỗi sự kiện: 5 sự kiện giống nhất theo vector có bao nhiêu % cùng thể loại (thể loại chỉ dùng để chấm)
+def evaluate_related(event_row_list, use_centered):
+    # Với mỗi sự kiện: 5 sự kiện giống nhất theo vector có bao nhiêu % cùng thể loại (thể loại chỉ dùng để chấm).
+    # use_centered = True: dùng vector đã trừ trung bình (giống API gợi ý liên quan đang dùng)
     category_by_id = {}
     for event_row in event_row_list:
         category_by_id[event_row["id"]] = event_row["category_name"]
@@ -137,7 +138,11 @@ def evaluate_related(event_row_list):
     for event_row in event_row_list:
         same_category_count = 0
         checked_count = 0
-        for similar_pair in find_similar(get_vector(event_row["id"]), 6):
+        if use_centered == True:
+            similar_pair_list = find_similar_events(get_centered_vector(event_row["id"]), 6)
+        else:
+            similar_pair_list = find_similar(get_vector(event_row["id"]), 6)
+        for similar_pair in similar_pair_list:
             if similar_pair[1] != event_row["id"] and checked_count < 5:
                 checked_count = checked_count + 1
                 if category_by_id[similar_pair[1]] == event_row["category_name"]:
@@ -153,7 +158,8 @@ def main():
     print("Model:", EMBEDDING_MODEL_NAME)
     event_row_list = build_vectors()
     result_by_method, median_query_ms = evaluate_search(query_list)
-    related_precision = evaluate_related(event_row_list)
+    related_precision_raw = evaluate_related(event_row_list, False)
+    related_precision = evaluate_related(event_row_list, True)
 
     # --- In bảng kết quả dạng Markdown (dán thẳng vào báo cáo được) ---
     line_list = [
@@ -167,8 +173,9 @@ def main():
         line_list.append("| " + method_name + " | " + str(round(result["recall5"], 3)) + " | "
                          + str(round(result["mrr10"], 3)) + " | " + str(round(result["ndcg10"], 3)) + " |")
     line_list.append("")
-    line_list.append("Gợi ý liên quan theo vector: " + str(round(related_precision * 100, 1))
-                     + "% trong 5 sự kiện giống nhất có cùng thể loại (Precision@5 theo thể loại)")
+    line_list.append("Gợi ý liên quan (Precision@5 theo thể loại: trong 5 sự kiện giống nhất có bao nhiêu % cùng thể loại):")
+    line_list.append("- vector gốc: " + str(round(related_precision_raw * 100, 1)) + "%")
+    line_list.append("- vector đã trừ trung bình (mean-centering, đang dùng): " + str(round(related_precision * 100, 1)) + "%")
     line_list.append("Thời gian mã hóa 1 câu tìm kiếm (trung vị): " + str(round(median_query_ms, 1)) + " ms")
 
     report_text = "\n".join(line_list)

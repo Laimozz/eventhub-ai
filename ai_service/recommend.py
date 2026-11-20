@@ -13,8 +13,8 @@ from config import (
 from score import get_user_score_list
 # từ file: db.py - các câu truy vấn sự kiện
 from db import get_not_ended_events_by_ids, find_hot_events_in_db, search_events_by_keyword, get_not_ended_event_ids
-# từ file: vector_store.py - lấy vector của 1 sự kiện, tìm sự kiện có vector giống nhất
-from vector_store import get_vector, find_similar
+# từ file: vector_store.py - lấy vector (đã trừ trung bình) của 1 sự kiện, tìm sự kiện giống nhất (tìm kiếm / liên quan)
+from vector_store import get_centered_vector, find_similar, find_similar_events
 # từ file: embedding.py - mã hóa câu tìm kiếm thành vector
 from embedding import encode_query
 
@@ -93,16 +93,17 @@ def get_related_events(user_id, top_k, now_time):
 
     # --- Bước 2: với mỗi sự kiện gốc, so vector của nó với vector của mọi sự kiện khác ---
     # Điểm liên quan = trung bình có trọng số của độ giống cosine với các sự kiện gốc (từ -1 đến 1, càng lớn càng giống).
+    # Dùng vector đã trừ trung bình (mean-centering, xem vector_store.py) để phần chung của mọi sự kiện không lấn át.
     # Hoàn toàn dựa vào embedding, KHÔNG có luật cộng điểm theo thể loại / nhà tổ chức / thành phố.
     total_score_by_id = {}
     total_weight = 0.0
     for base_id in base_weight_by_id:
-        base_vector = get_vector(base_id)
+        base_vector = get_centered_vector(base_id)
         # Sự kiện gốc chưa có vector (vừa tạo, thread chưa kịp mã hóa) thì bỏ qua
         if base_vector is not None:
             base_weight = base_weight_by_id[base_id]
             total_weight = total_weight + base_weight
-            for similar_pair in find_similar(base_vector, RELATED_CANDIDATE_COUNT):
+            for similar_pair in find_similar_events(base_vector, RELATED_CANDIDATE_COUNT):
                 similarity = similar_pair[0]
                 event_id = similar_pair[1]
                 if event_id not in skip_id_list and event_id not in base_weight_by_id:
@@ -242,15 +243,15 @@ def search_events(query_text, top_k, only_not_ended):
 
 def get_similar_events(event_id, top_k):
     # Sự kiện giống 1 sự kiện cho trước (dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
-    # Chỉ dựa vào vector, chỉ lấy sự kiện chưa kết thúc. Sự kiện chưa có vector thì trả về list rỗng
-    base_vector = get_vector(event_id)
+    # Chỉ dựa vào vector (đã trừ trung bình), chỉ lấy sự kiện chưa kết thúc. Sự kiện chưa có vector thì trả về list rỗng
+    base_vector = get_centered_vector(event_id)
     if base_vector is None:
         return []
 
     # --- Bước 1: lấy các sự kiện có vector giống nhất (bỏ chính nó) ---
     similarity_by_id = {}
     candidate_id_list = []
-    for similar_pair in find_similar(base_vector, RELATED_CANDIDATE_COUNT):
+    for similar_pair in find_similar_events(base_vector, RELATED_CANDIDATE_COUNT):
         if similar_pair[1] != event_id:
             candidate_id_list.append(similar_pair[1])
             similarity_by_id[similar_pair[1]] = similar_pair[0]

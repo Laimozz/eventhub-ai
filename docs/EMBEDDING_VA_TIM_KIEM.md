@@ -42,6 +42,7 @@ Tên thể loại chỉ là chữ giúp model hiểu ngữ cảnh, **không có 
 - So 1 vector với tất cả sự kiện = 1 phép nhân ma trận (vector đã chuẩn hóa nên tích vô hướng chính là cosine). Vài nghìn sự kiện mất dưới 1 ms.
 - ChromaDB, pgvector hay FAISS chỉ cần khi có hàng triệu vector. Ở quy mô EventHub, chúng chỉ làm thêm việc cài đặt mà không nhanh hơn.
 - File vector ghi kèm tên model, tiền tố và phiên bản cách ghép chữ. Đổi bất kỳ thứ nào thì vector tự được tạo lại hết.
+- **Có 2 ma trận:** ma trận gốc dùng cho **tìm kiếm**, và ma trận đã **trừ trung bình** (mean-centering) dùng cho **gợi ý liên quan** (xem mục 5).
 
 ## 4. Cập nhật vector khi admin / nhà tổ chức thêm hoặc sửa sự kiện
 
@@ -65,15 +66,28 @@ Admin/nhà tổ chức sửa sự kiện, khách mời, loại vé
 
 ## 5. Gợi ý liên quan và tìm kiếm
 
+### Mean-centering cho so sánh sự kiện với sự kiện
+
+Khi đo độ giống giữa mọi cặp sự kiện bằng vector gốc của e5-small, **cosine của mọi cặp đều nằm trong 0.78 đến 0.95** (trung bình 0.85). Lý do là các sự kiện seed viết theo cùng một khuôn ("... 2026", "đại nhạc hội", "quy tụ...", "Thể loại: ..."), nên vector nào cũng có một phần chung rất lớn. Hệ quả là sự kiện "cùng loại" và "khác loại" có điểm sát nhau. Nghiên cứu gọi hiện tượng này là *anisotropy* của sentence embedding.
+
+Cách xử lý (ý tưởng "All-but-the-Top", Mu & Viswanath, ICLR 2018):
+```
+vector_trung_bình = trung bình vector của tất cả sự kiện
+vector_đã_trừ(e)  = chuẩn_hóa(vector(e) − vector_trung_bình)
+```
+- Chỉ dùng cho **so sự kiện với sự kiện** (gợi ý liên quan, sự kiện giống). Tìm kiếm vẫn dùng vector gốc, vì câu tìm kiếm có phân bố khác vector sự kiện.
+- Mỗi khi thêm, sửa hoặc xóa sự kiện thì tính lại vector trung bình và cả ma trận (vài nghìn sự kiện mất vài ms).
+- Model MiniLM không cần bước này: cosine của nó đã trải rộng (0.02 đến 0.88), và trừ trung bình còn làm nó giảm nhẹ (81.0% xuống 79.0%).
+
 ### `GET /recommend/related/{user_id}`: liên quan tới sở thích của user
 ```
 sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) + 3 sự kiện điểm yêu thích cao nhất (trọng số = điểm / điểm cao nhất)
-điểm liên quan(e) = Σ trọng_số_gốc × cosine(vector gốc, vector e) / Σ trọng_số_gốc
+điểm liên quan(e) = Σ trọng_số_gốc × cosine(vector_đã_trừ(gốc), vector_đã_trừ(e)) / Σ trọng_số_gốc
 ```
 Chỉ giữ sự kiện chưa kết thúc. Bỏ ra: sự kiện gốc, sự kiện đã mua, sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện bị điểm âm.
 
 ### `GET /recommend/similar/{event_id}`: giống 1 sự kiện
-Dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện. Lấy các sự kiện có cosine lớn nhất với sự kiện đó, chưa kết thúc.
+Dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện. Lấy các sự kiện có cosine (trên vector đã trừ trung bình) lớn nhất với sự kiện đó, chưa kết thúc.
 
 ### `GET /search?q=...`: tìm bằng chữ (hybrid search)
 ```
@@ -105,12 +119,32 @@ Bộ đánh giá: **42 câu tìm kiếm** viết theo lời người dùng (khô
 
 | Model | Tìm bằng vector: Recall@5 / MRR@10 | Liên quan: cùng thể loại trong 5 sự kiện giống nhất |
 |---|---|---|
-| **multilingual-e5-small** | **0.976 / 0.976** | 72.6% |
-| paraphrase-multilingual-MiniLM-L12-v2 (nhánh cũ) | 0.940 / 0.862 | **81.0%** |
+| multilingual-e5-small, vector gốc | **0.976 / 0.976** | 72.6% |
+| **multilingual-e5-small + mean-centering (đang dùng)** | **0.976 / 0.976** | 75.2% |
+| paraphrase-multilingual-MiniLM-L12-v2 (nhánh cũ), vector gốc | 0.940 / 0.862 | **81.0%** |
+| paraphrase-multilingual-MiniLM-L12-v2 + mean-centering | 0.940 / 0.862 | 79.0% |
+
+**Kiểm tra với 7 người dùng giả lập** trên DB thật (35 sự kiện còn mở bán). Mỗi người xem, đặt hoặc mua vài sự kiện, chạy đúng công thức điểm, rồi đếm trong 6 gợi ý liên quan có bao nhiêu sự kiện đúng chủ đề:
+
+| Người dùng | e5-small gốc | **e5-small + mean-centering** | MiniLM gốc |
+|---|---|---|---|
+| Fan EDM (xem 2 sự kiện EDM) | 2/6 | 3/6 | 2/6 |
+| Dân chạy bộ (mua vé marathon) | 5/6 | 5/6 | 5/6 |
+| Dân công nghệ AI | 4/6 | 4/6 | 5/6 |
+| Tín đồ ẩm thực (chỉ còn 3 sự kiện ẩm thực mở bán) | 3/6 | 3/6 | 3/6 |
+| Yêu nghệ thuật (mua vé triển lãm) | 4/6 | 4/6 | 3/6 |
+| Thích nhạc nhẹ | 4/6 | 4/6 | 6/6 |
+| Khởi nghiệp | 2/6 | 3/6 | 2/6 |
+| **Tổng** (tối đa làm được: 33, vì có chủ đề còn ít sự kiện mở bán) | 24 | **26** | 26 |
+
+- Chủ đề riêng biệt (chạy bộ, ẩm thực, nghệ thuật, công nghệ) cho kết quả tốt: các sự kiện cùng chủ đề còn mở đều lên đầu.
+- Âm nhạc và khởi nghiệp, vốn hay lẫn với chủ đề khác, vẫn là điểm yếu: vẫn có triển lãm, eSports chen vào gợi ý của fan EDM.
+- Khi một chủ đề hết sự kiện mở bán, hàm vẫn lấy thêm sự kiện khác cho đủ số lượng.
 
 Nhận xét:
 - Vector tìm tốt hơn hẳn từ khóa, nhất là với câu hỏi diễn đạt khác chữ trong sự kiện ("chạy bộ ngắm biển" ra các giải marathon ven biển).
 - e5-small tìm kiếm tốt hơn MiniLM rõ rệt (MRR 0.976 so với 0.862). MiniLM lại gom sự kiện cùng chủ đề mạnh hơn (81% so với 72.6%), vì nó được huấn luyện để so độ giống câu. Dự án chọn e5-small vì tìm kiếm là phần người dùng thấy trực tiếp. Chạy 2 model cùng lúc thì tốn gấp đôi RAM.
+- Nếu máy đủ RAM, dùng **MiniLM riêng cho gợi ý liên quan** và e5 cho tìm kiếm sẽ chính xác nhất cho cả hai việc, đổi lại process API cần thêm khoảng 500 MB RAM.
 - "Cùng thể loại" chỉ là **thước đo gián tiếp** cho gợi ý liên quan (thể loại dùng làm đáp án để chấm, không dùng để gợi ý). Một vài sự kiện seed còn gắn sai thể loại (ví dụ sự kiện 75 "Tech & AI Summit" ghi là Thể thao).
 
 **Hạn chế cần nói khi trình bày:**
@@ -123,3 +157,4 @@ Nhận xét:
 - Cormack, Clarke, Buettcher, "Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods" (SIGIR 2009).
 - Tài liệu hybrid search và RRF của Elasticsearch, OpenSearch, Azure AI Search (k = 60, có trọng số cho từng bảng).
 - Chen và cộng sự, "BGE M3-Embedding" (2024), cho lựa chọn `BAAI/bge-m3` khi có máy mạnh.
+- Mu, Viswanath, "All-but-the-Top: Simple and Effective Postprocessing for Word Representations" (ICLR 2018), cho kỹ thuật trừ vector trung bình.

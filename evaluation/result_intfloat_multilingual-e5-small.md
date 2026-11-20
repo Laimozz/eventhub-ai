@@ -7,5 +7,7 @@ Model: `intfloat/multilingual-e5-small`, 42 câu tìm kiếm, 62 sự kiện
 | Lai RRF trọng số 1:1 | 0.97 | 0.945 | 0.948 |
 | Lai RRF có trọng số 3:1 (đang dùng trong /search) | 0.976 | 0.964 | 0.963 |
 
-Gợi ý liên quan theo vector: 72.6% trong 5 sự kiện giống nhất có cùng thể loại (Precision@5 theo thể loại)
-Thời gian mã hóa 1 câu tìm kiếm (trung vị): 27.0 ms
+Gợi ý liên quan (Precision@5 theo thể loại: trong 5 sự kiện giống nhất có bao nhiêu % cùng thể loại):
+- vector gốc: 72.6%
+- vector đã trừ trung bình (mean-centering, đang dùng): 75.2%
+Thời gian mã hóa 1 câu tìm kiếm (trung vị): 31.9 ms

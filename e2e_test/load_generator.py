@@ -58,6 +58,7 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
     end_time = time.perf_counter()
     result_list.append({
         "user_id": payload["user_id"],
+        "event_id": payload["event_id"],
         "view_seconds": payload["view_seconds"],
         "sent_at": scheduled_time,
         "latency_seconds": end_time - scheduled_time,

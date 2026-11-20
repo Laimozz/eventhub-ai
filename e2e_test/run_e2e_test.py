@@ -306,11 +306,21 @@ def verify_stream_scores(warm_up_result_list, level_output_list):
     for level_output in level_output_list:
         all_result_list.extend(level_output["result_list"])
 
-    expected_score_by_user = {}
+    # Có chống F5: cùng 1 user xem cùng 1 sự kiện trong VIEW_REPEAT_MINUTES phút chỉ tính lần xem điểm cao nhất.
+    # Cả phần stream của bài test chạy chưa tới 30 phút, nên điểm đúng = tổng (điểm xem cao nhất của mỗi sự kiện).
+    best_view_score_by_pair = {}
     for result in all_result_list:
         if result["status"] == "OK":
-            old_score = expected_score_by_user.get(result["user_id"], 0.0)
-            expected_score_by_user[result["user_id"]] = old_score + get_view_score(result["view_seconds"])
+            pair_key = str(result["user_id"]) + "_" + str(result["event_id"])
+            view_score = get_view_score(result["view_seconds"])
+            if view_score > best_view_score_by_pair.get(pair_key, 0.0):
+                best_view_score_by_pair[pair_key] = view_score
+
+    expected_score_by_user = {}
+    for pair_key in best_view_score_by_pair:
+        user_id = int(pair_key.split("_")[0])
+        old_score = expected_score_by_user.get(user_id, 0.0)
+        expected_score_by_user[user_id] = old_score + best_view_score_by_pair[pair_key]
 
     # --- Bước 2: đọc file điểm của worker, so từng user ---
     wrong_user_list = []

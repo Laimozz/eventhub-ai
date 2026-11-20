@@ -77,29 +77,35 @@ def get_related_events(user_id, top_k, now_time):
     score_list = get_user_score_list(user_id, now_time)
 
     # --- Bước 1: chọn sự kiện gốc và danh sách cần bỏ ra ---
-    # Sự kiện gốc: RELATED_BASE_EVENT_COUNT sự kiện điểm cao nhất (có thể đã kết thúc, vẫn cho biết user thích gì).
-    # Sự kiện vừa mua có BUY_SCORE rất cao nên gần như luôn được chọn làm sự kiện gốc.
+    # Sự kiện gốc gồm 2 loại (có thể đã kết thúc, vẫn cho biết user thích gì):
+    #   - RELATED_BASE_EVENT_COUNT sự kiện điểm cao nhất: trọng số = điểm / điểm cao nhất (cao nhất được 1)
+    #   - tối đa RELATED_BASE_EVENT_COUNT sự kiện mua trong BUY_MEMORY_DAYS ngày: trọng số 1, dù điểm đã giảm thấp
     # Bỏ ra: sự kiện đã nằm trong phần "đang quan tâm", sự kiện đã mua, sự kiện bị điểm âm (user hay bỏ qua)
     base_weight_by_id = {}
+    bought_base_count = 0
+    score_base_count = 0
     skip_id_list = []
+    highest_score = score_list[0][0]   # score_list đã xếp điểm cao trước
     for score_pair in score_list:
         score = score_pair[0]
         event_id = score_pair[1]
         bought = score_pair[2]
-        if score >= MIN_INTEREST_SCORE:
-            skip_id_list.append(event_id)
-            if len(base_weight_by_id) < RELATED_BASE_EVENT_COUNT:
-                base_weight_by_id[event_id] = score
-        elif score < 0:
-            skip_id_list.append(event_id)
-        elif bought == True:
+        recently_bought = score_pair[3]
+
+        # Chọn sự kiện gốc: ưu tiên sự kiện mới mua, sau đó tới sự kiện điểm cao
+        if recently_bought == True and bought_base_count < RELATED_BASE_EVENT_COUNT:
+            base_weight_by_id[event_id] = 1.0
+            bought_base_count = bought_base_count + 1
+        elif score >= MIN_INTEREST_SCORE and score_base_count < RELATED_BASE_EVENT_COUNT:
+            base_weight_by_id[event_id] = score / highest_score
+            score_base_count = score_base_count + 1
+
+        # Danh sách bỏ ra
+        if score >= MIN_INTEREST_SCORE or score < 0 or bought == True:
             skip_id_list.append(event_id)
 
     if len(base_weight_by_id) == 0:
         return []
-
-    # Sự kiện gốc có điểm cao nhất được trọng số 1, các sự kiện gốc khác nhỏ hơn 1
-    highest_score = score_list[0][0]
 
     # --- Bước 2: với mỗi sự kiện gốc, lấy sự kiện giống nó từ DB, cộng dồn điểm (nhân trọng số) ---
     score_dict = {
@@ -111,7 +117,7 @@ def get_related_events(user_id, top_k, now_time):
     total_score_by_id = {}
     base_event_list = get_base_events(list(base_weight_by_id.keys()))
     for base_event in base_event_list:
-        base_weight = base_weight_by_id[base_event["id"]] / highest_score
+        base_weight = base_weight_by_id[base_event["id"]]
         search_words = make_search_words(base_event["name"])
         related_row_list = find_related_events_in_db(base_event, search_words, score_dict, RELATED_MAX_FROM_DB)
 

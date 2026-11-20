@@ -43,9 +43,18 @@ VIEW_TIME_MAX_SECONDS = 120  # xem từ 120 giây trở lên là được cộng
 MISCLICK_SECONDS = 3         # xem dưới 3 giây coi như bấm nhầm
 MISCLICK_SCORE = 0.2         # bấm nhầm chỉ được 0.2 điểm
 
+# Chống F5: xem lại cùng 1 sự kiện trong VIEW_REPEAT_MINUTES phút thì chỉ tính lần xem có điểm cao nhất
+# (mượn khái niệm "phiên 30 phút" của các công cụ phân tích web như Google Analytics)
+VIEW_REPEAT_MINUTES = 30
+
 # Đặt vé và mua vé là quan tâm rất rõ ràng nên điểm cao hơn nhiều so với 1 lần xem (tối đa 3 điểm)
 CHECKOUT_SCORE = 4.0   # bắt đầu đặt vé (backend tạo booking PENDING), chưa chắc đã trả tiền
 BUY_SCORE = 10.0       # thanh toán thành công (booking PAID)
+
+# Sự kiện đã mua trong BUY_MEMORY_DAYS ngày gần đây luôn được dùng làm gốc cho phần "liên quan",
+# dù điểm đã giảm thấp (user mua vé rất ít, 1-3 lần mỗi năm, không nên quên gu của họ sau vài tuần).
+# Algolia cũng tính hồ sơ sở thích của user từ hành vi trong 90 ngày gần nhất.
+BUY_MEMORY_DAYS = 90
 
 # Sự kiện đã mua thì không gợi ý lại ở phần "đang quan tâm" và "đang hot" (user đã có vé rồi),
 # nhưng vẫn dùng làm sự kiện gốc để tìm sự kiện liên quan. Muốn vẫn hiện thì đổi thành False
@@ -55,7 +64,8 @@ HIDE_BOUGHT_EVENTS = True
 DAYS_TO_HALF_SCORE = 7
 
 # Phiên gợi ý: sau SESSION_CLOSE_MINUTES phút thì đóng phiên.
-# Sự kiện nào được gợi ý mà user không bấm vào thì bị trừ SKIP_MINUS_SCORE điểm
+# Sự kiện nào được gợi ý mà user không bấm vào thì bị trừ SKIP_MINUS_SCORE / log2(vị trí card + 1) điểm
+# (card 1 bị trừ 0.3, card 6 chỉ bị trừ khoảng 0.11, vì card càng ở dưới user càng dễ chưa nhìn tới)
 SESSION_CLOSE_MINUTES = 30
 SKIP_MINUS_SCORE = 0.3
 

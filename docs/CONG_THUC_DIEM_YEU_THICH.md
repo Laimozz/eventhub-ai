@@ -20,6 +20,10 @@ Với cấu hình mặc định (`VIEW_SCORE = 1`, `VIEW_TIME_SCORE_MAX = 2`, `V
 
 Lý do: mở trang là có quan tâm (1 điểm), xem càng lâu càng quan tâm nhưng có trần để 1 lần treo tab không đè hết các sự kiện khác. Bấm nhầm thì gần như không tính.
 
+**Chống F5 (xem lặp lại):** xem lại cùng 1 sự kiện trong `VIEW_REPEAT_MINUTES = 30` phút thì chỉ tính **lần xem có điểm cao nhất**. Ví dụ lần 1 xem 5 giây (1.08 điểm), lần 2 xem 120 giây (3 điểm): lần 2 chỉ cộng thêm 3 − 1.08 = 1.92. Các lần sau không xem lâu hơn thì không cộng gì. Quá 30 phút thì tính như lần xem mới.
+
+Lý do: nếu cộng mọi lần xem, user mở lại 1 sự kiện 20 lần sẽ có 60 điểm, gấp 6 lần 1 lượt mua vé. Đây là lựa chọn riêng của dự án để chống spam (Algolia vẫn cộng mọi lần lặp, Amazon Personalize không nói rõ), mượn khái niệm "phiên 30 phút" của các công cụ phân tích web.
+
 ## 1b. Điểm cộng khi đặt vé (CHECKOUT) và mua vé (BUY)
 
 | Hành động | Ai gửi log | Điểm |
@@ -36,7 +40,8 @@ Lý do chọn số:
 Sự kiện đã mua (`bought = true`):
 - **Không hiện lại** ở phần "đang quan tâm" và "đang hot", vì user đã có vé rồi. Muốn vẫn hiện thì đặt `HIDE_BOUGHT_EVENTS = False`.
 - **Vẫn là sự kiện gốc** của phần "liên quan". Ví dụ user mua vé concert, phần "liên quan" sẽ đưa ra các concert khác, sự kiện cùng nhà tổ chức, cùng thành phố.
-- Điểm vẫn giảm dần theo ngày như mọi điểm khác: 10 điểm sau 1 tuần còn 5, sau 1 tháng còn khoảng 0.5. Mua đã lâu thì ảnh hưởng ít dần.
+- **Nhớ `BUY_MEMORY_DAYS = 90` ngày:** sự kiện mua trong 90 ngày gần đây luôn là sự kiện gốc (trọng số 1) của phần "liên quan", dù điểm đã giảm thấp. Lý do: user chỉ mua 1 đến 3 lần mỗi năm, nếu chỉ dựa vào điểm (10 điểm sau 5 tuần còn dưới 0.5) thì gu của họ bị quên quá nhanh. Algolia cũng tính hồ sơ sở thích từ hành vi 90 ngày gần nhất.
+- Điểm vẫn giảm dần theo ngày như mọi điểm khác: 10 điểm sau 1 tuần còn 5. Sau 90 ngày thì sự kiện đã mua chỉ còn ảnh hưởng qua điểm.
 
 Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tính điểm:
 
@@ -51,9 +56,16 @@ Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tín
 
 - Mỗi lần API gợi ý trả kết quả cho user đã đăng nhập, hệ thống tạo 1 **phiên gợi ý** (`session_id`) và ghi lại danh sách sự kiện đã hiển thị (log `SHOW`, đi qua hàng đợi, không ghi DB).
 - Frontend gửi kèm `session_id` khi user bấm vào card trong phiên đó (log `VIEW`). Log `CHECKOUT` và `BUY` có kèm `session_id` cũng được tính là đã bấm.
-- Sau `SESSION_CLOSE_MINUTES = 30` phút phiên được đóng: sự kiện nào **được hiển thị mà không được bấm** bị trừ `SKIP_MINUS_SCORE = 0.3` điểm.
+- Sau `SESSION_CLOSE_MINUTES = 30` phút phiên được đóng: sự kiện nào **được hiển thị mà không được bấm** bị trừ điểm, **ít dần theo vị trí card**:
 
-Mức trừ 0.3 nhỏ hơn nhiều so với 1 lần xem (≥ 1 điểm), nên 1 lần bỏ qua không xóa được sự quan tâm thật. Nhưng nếu user bị gợi ý 5 đến 10 lần mà vẫn không bấm thì sự kiện đó tụt hạng rồi bị điểm âm. Sự kiện điểm âm bị loại khỏi cả 3 nhóm gợi ý.
+```
+điểm trừ = SKIP_MINUS_SCORE / log2(vị trí card + 1)        (SKIP_MINUS_SCORE = 0.3)
+card 1: −0.30 | card 2: −0.19 | card 3: −0.15 | card 4: −0.13 | card 5: −0.12 | card 6: −0.11
+```
+
+Lý do: không bấm chưa chắc là không thích, card ở dưới có thể user chưa nhìn tới (position bias). Hệ số `1 / log2(vị trí + 1)` là hệ số chiết khấu theo vị trí của chỉ số NDCG. Amazon Personalize cũng làm cho sự kiện đã hiển thị mà không được chọn "less frequently recommended".
+
+Mức trừ tối đa 0.3 nhỏ hơn nhiều so với 1 lần xem (≥ 1 điểm), nên 1 lần bỏ qua không xóa được sự quan tâm thật. Nhưng nếu user bị gợi ý 5 đến 10 lần mà vẫn không bấm thì sự kiện đó tụt hạng rồi bị điểm âm. Sự kiện điểm âm bị loại khỏi cả 3 nhóm gợi ý.
 
 ## 3. Giảm theo thời gian
 
@@ -63,7 +75,7 @@ Mức trừ 0.3 nhỏ hơn nhiều so với 1 lần xem (≥ 1 điểm), nên 1 
 
 Với `DAYS_TO_HALF_SCORE = 7`: lượt xem hôm qua còn khoảng 91%, 1 tuần trước còn 50%, 1 tháng trước còn khoảng 5%. Lượt xem gần đây vì vậy luôn nặng hơn lượt xem cũ. Điểm trừ (skip) cũng giảm dần nên user không bị "phạt" mãi.
 
-## 4. Cách lưu: mỗi sự kiện chỉ cần 2 số
+## 4. Cách lưu: mỗi sự kiện chủ yếu cần 2 số
 
 ```json
 "scores": { "34": {"value": 2.5, "time": 1795146664.4} }
@@ -88,7 +100,19 @@ User xem sự kiện A 60 giây (2.0 điểm), 7 ngày sau xem lại A 120 giây
 | API | Cách tính | Điều kiện |
 |---|---|---|
 | `GET /recommend/interest/{user_id}` | Sự kiện có điểm yêu thích ≥ `MIN_INTEREST_SCORE`, điểm cao trước | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`), chưa mua |
-| `GET /recommend/related/{user_id}` | Lấy 3 sự kiện điểm cao nhất làm gốc. Điểm liên quan của ứng viên = Σ trọng_số_gốc × (3 nếu cùng thể loại + 2 nếu cùng nhà tổ chức + 1 nếu cùng thành phố + 10 × độ giống chữ do PostgreSQL tính). Trọng số gốc = điểm gốc / điểm gốc cao nhất | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
+| `GET /recommend/related/{user_id}` | Sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) và 3 sự kiện điểm cao nhất (trọng số = điểm / điểm cao nhất). Điểm liên quan của ứng viên = Σ trọng_số_gốc × (3 nếu cùng thể loại + 2 nếu cùng nhà tổ chức + 1 nếu cùng thành phố + 10 × độ giống chữ do PostgreSQL tính) | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
 | `GET /recommend/hot` | Số vé đã bán / số ngày đã mở bán (tối thiểu 1 ngày), lấy top | Chưa kết thúc, bỏ sự kiện điểm âm và sự kiện đã mua của user (nếu đã đăng nhập) |
 
 Sự kiện gốc ở nhóm "liên quan" **có thể đã kết thúc**: user vừa xem 1 concert đã diễn ra vẫn cho thấy họ thích concert. Còn sự kiện được gợi ý thì luôn phải chưa kết thúc.
+
+## 7. Đối chiếu với các hệ thống khác
+
+| Điểm trong công thức | Hệ thống / nguồn tham khảo |
+|---|---|
+| Trọng số xem 1-3, đặt vé 4, mua 10 | Bằng sáng chế của Amazon dùng xem 1, thêm giỏ 5, mua 10. Ví dụ của Algolia: xem 20, thêm giỏ 70, mua 100. Amazon Personalize: chỉ tỷ lệ giữa các trọng số là quan trọng |
+| Điểm theo thời gian xem, có giới hạn | Yi và cộng sự, "Beyond Clicks: Dwell Time for Personalization" (Yahoo, RecSys 2014) |
+| Trừ điểm sự kiện được gợi ý mà không bấm | Amazon Personalize (impressions): sự kiện đã hiển thị mà không được chọn sẽ được gợi ý ít hơn |
+| Trừ ít dần theo vị trí card | Nghiên cứu về position bias (không bấm chưa chắc là không thích); hệ số lấy từ NDCG |
+| Nhớ sự kiện đã mua 90 ngày | Algolia tính hồ sơ sở thích từ hành vi 90 ngày gần nhất |
+| Giảm điểm theo half-life 7 ngày | Các nguồn dùng từ vài giờ tới vài tuần, không có chuẩn chung: tham số cần chỉnh theo dữ liệu thật |
+| Chống F5 trong 30 phút | Lựa chọn riêng của dự án (mượn khái niệm phiên 30 phút của công cụ phân tích web) |

@@ -1,0 +1,84 @@
+# thư viện chuẩn Python: os - làm việc với thư mục, file và biến môi trường
+import os
+
+# ====== SỐ THREAD (SỬA Ở ĐÂY) ======
+# Số phần chia log = số thread xử lý log. Muốn 6 thread thì đổi 4 thành 6.
+# Lưu ý: chỉ đổi khi thư mục pending đã trống (worker xử lý hết file cũ)
+NUMBER_OF_PART = 4
+
+# ====== THƯ MỤC ======
+BASE_FOLDER = os.getenv("LOG_DATA_FOLDER", "log_data")
+PENDING_FOLDER = os.path.join(BASE_FOLDER, "pending")  # file lô đang chờ xử lý
+DONE_FOLDER = os.path.join(BASE_FOLDER, "done")        # file lô đã xử lý xong (giữ lại để xem lại log gốc)
+SCORE_FOLDER = os.path.join(BASE_FOLDER, "score")      # mỗi user 1 file điểm yêu thích: user_<id>.json
+
+# ====== HÀNG ĐỢI RAM ======
+QUEUE_MAX_SIZE = 10000   # đầy thì API trả lỗi 503, tránh tràn RAM
+BATCH_SIZE = 100         # đủ 100 log thì ghi file
+FLUSH_SECONDS = 2        # hoặc sau 2 giây (nếu có log chờ) thì ghi file
+
+# ====== WORKER ======
+WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
+
+# ====== DATABASE (chỉ ĐỌC sự kiện, vé; KHÔNG ghi log user vào DB) ======
+DB_CONFIG = {
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": int(os.getenv("DB_PORT", "5433")),
+    "database": os.getenv("DB_NAME", "eventhub_db"),
+    "user": os.getenv("DB_USER", "postgres"),
+    "password": os.getenv("DB_PASSWORD", "123456"),
+}
+
+# Trạng thái sự kiện được phép gợi ý (cùng với điều kiện end_time > bây giờ)
+ACTIVE_EVENT_STATUS_LIST = ["APPROVED", "ONGOING"]
+
+# ====== CÔNG THỨC ĐIỂM YÊU THÍCH (xem docs/CONG_THUC_DIEM_YEU_THICH.md) ======
+# Điểm 1 lần VIEW = VIEW_POINT + DWELL_POINT_MAX * min(dwell, DWELL_MAX_SECONDS) / DWELL_MAX_SECONDS
+VIEW_POINT = 1.0            # điểm cố định cho 1 lần mở trang chi tiết sự kiện
+DWELL_POINT_MAX = 2.0       # điểm thưởng tối đa khi xem lâu
+DWELL_MAX_SECONDS = 120     # xem từ 120 giây trở lên thì được đủ điểm thưởng
+BOUNCE_SECONDS = 3          # xem dưới 3 giây coi như bấm nhầm
+BOUNCE_POINT = 0.2          # điểm cho lần bấm nhầm
+
+# Điểm giảm dần theo thời gian: cứ HALF_LIFE_DAYS ngày thì điểm còn một nửa
+HALF_LIFE_DAYS = 7
+
+# Phiên gợi ý: sau SESSION_CLOSE_MINUTES phút thì đóng phiên,
+# sự kiện nào được gợi ý mà user không bấm vào thì bị trừ SKIP_PENALTY điểm
+SESSION_CLOSE_MINUTES = 30
+SKIP_PENALTY = 0.3
+
+# Điểm (sau khi giảm theo thời gian) nhỏ hơn mức này thì xóa khỏi file cho gọn
+SCORE_REMOVE_BELOW = 0.05
+
+# ====== GỢI Ý ======
+DEFAULT_TOP_K = 6             # số sự kiện trả về mặc định cho mỗi thành phần
+MIN_INTEREST_SCORE = 0.5      # điểm tối thiểu để coi là "đang quan tâm"
+RELATED_SEED_COUNT = 3        # lấy 3 sự kiện quan tâm nhất làm gốc để tìm sự kiện liên quan
+RELATED_CANDIDATE_LIMIT = 50  # mỗi sự kiện gốc lấy tối đa 50 ứng viên liên quan từ DB
+
+# Điểm liên quan giữa 1 sự kiện gốc và 1 sự kiện ứng viên
+RELATED_CATEGORY_POINT = 3.0   # cùng thể loại
+RELATED_ORGANIZER_POINT = 2.0  # cùng nhà tổ chức
+RELATED_CITY_POINT = 1.0       # cùng thành phố
+RELATED_TEXT_POINT = 10.0      # nhân với độ giống chữ (ts_rank của PostgreSQL, thường 0 đến 0.1)
+
+# Sự kiện hot = số vé đã bán / số ngày đã mở bán (tối thiểu HOT_MIN_DAYS ngày, tránh chia cho số quá nhỏ)
+HOT_MIN_DAYS = 1.0
+
+# Hành động user được phép gửi lên API /log
+ALLOWED_ACTION_LIST = ["VIEW"]
+
+
+def make_folders():
+    # Tạo thư mục part_0, part_1, ... cho cả pending và done, và thư mục score
+    for part_number in range(NUMBER_OF_PART):
+        pending_part_folder = os.path.join(PENDING_FOLDER, "part_" + str(part_number))
+        done_part_folder = os.path.join(DONE_FOLDER, "part_" + str(part_number))
+
+        # hàm thư viện os: tạo thư mục, đã có rồi thì bỏ qua
+        os.makedirs(pending_part_folder, exist_ok=True)
+        os.makedirs(done_part_folder, exist_ok=True)
+
+    # hàm thư viện os: tạo thư mục score, đã có rồi thì bỏ qua
+    os.makedirs(SCORE_FOLDER, exist_ok=True)

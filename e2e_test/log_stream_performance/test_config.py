@@ -5,7 +5,8 @@ import os
 
 # ====== THƯ MỤC ======
 TEST_FOLDER = os.path.dirname(os.path.abspath(__file__))
-PROJECT_FOLDER = os.path.dirname(TEST_FOLDER)
+# Thư mục này nằm ở e2e_test/log_stream_performance, nên thư mục dự án ở trên 2 cấp
+PROJECT_FOLDER = os.path.dirname(os.path.dirname(TEST_FOLDER))
 AI_SERVICE_FOLDER = os.path.join(PROJECT_FOLDER, "ai_service")
 RUN_DATA_FOLDER = os.path.join(TEST_FOLDER, "run_data")   # log và điểm sinh ra khi chạy cách mới (xóa mỗi lần chạy)
 RESULT_FOLDER = os.path.join(TEST_FOLDER, "results")      # kết quả đo, biểu đồ, báo cáo

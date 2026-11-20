@@ -17,7 +17,7 @@ Cấu hình trong `config.py` (hoặc biến môi trường): `SEARCH_MODEL_NAME
 
 **Các model đã thử nhưng không chọn** (số liệu ở mục 6):
 - `intfloat/multilingual-e5-base` (768 chiều): **kém hơn e5-small** trên dữ liệu của dự án (MRR 0.931 so với 0.976) và chậm gấp đôi. Một phần có thể vì cách ghép chữ và tiền tố đã được chỉnh trên e5-small.
-- `BAAI/bge-m3` (1024 chiều, model đa ngôn ngữ mạnh nhất hiện nay): **không chạy được trên máy thử** (RAM 16 GB, chỉ còn khoảng 3 GB trống). Nạp model bị `MemoryError`. Server có RAM trống 4 GB trở lên thì có thể thử bằng cách đặt `SEARCH_MODEL_NAME=BAAI/bge-m3`, rồi chạy `evaluation/evaluate_search.py` để so.
+- `BAAI/bge-m3` (1024 chiều, model đa ngôn ngữ mạnh nhất hiện nay): **không chạy được trên máy thử** (RAM 16 GB, chỉ còn khoảng 3 GB trống). Nạp model bị `MemoryError`. Server có RAM trống 4 GB trở lên thì có thể thử bằng cách đặt `SEARCH_MODEL_NAME=BAAI/bge-m3`, rồi chạy `e2e_test/embedding_models/evaluate_search.py` để so.
 - Khi máy chỉ còn khoảng 1.5 GB trống, e5-base cũng không nạp được: Windows báo "paging file is too small" (lỗi 1455) và chương trình tắt đột ngột.
 
 **Tiền tố của e5:** model họ e5 cần chữ `query: ` hoặc `passage: ` phía trước. Theo hướng dẫn của e5, khi so hai thứ cùng loại thì dùng `query: ` cho cả hai. Đo trên bộ đánh giá của dự án, dùng `query: ` cho cả sự kiện lẫn câu tìm kiếm tốt hơn (Recall@5 0.933 lên 0.976). MiniLM và bge-m3 không cần tiền tố.
@@ -109,9 +109,9 @@ Chỉ giữ sự kiện chưa kết thúc
 - Kết quả kèm `vectorRank`, `keywordRank`, `searchScore` để kiểm tra vì sao sự kiện được xếp ở đó.
 - Câu tìm kiếm được nhớ (cache 256 câu gần nhất), tìm lại thì không phải mã hóa lại. Mã hóa 1 câu mới mất khoảng 26 ms trên CPU.
 
-## 6. Đánh giá bằng số liệu (`evaluation/`)
+## 6. Đánh giá bằng số liệu (`e2e_test/embedding_models/`)
 
-Bộ đánh giá: **42 câu tìm kiếm** viết theo lời người dùng (không chép tên sự kiện, có cả câu gõ không dấu), mỗi câu có danh sách sự kiện đúng, trên **62 sự kiện** dữ liệu seed của backend. Chạy: `cd evaluation; python evaluate_search.py`.
+Bộ đánh giá: **42 câu tìm kiếm** viết theo lời người dùng (không chép tên sự kiện, có cả câu gõ không dấu), mỗi câu có danh sách sự kiện đúng, trên **62 sự kiện** dữ liệu seed của backend. Chạy: `cd e2e_test/embedding_models; python evaluate_search.py` (tìm kiếm, so model) và `python test_related_personas.py` (7 người dùng giả lập). Phương pháp chi tiết: `e2e_test/embedding_models/README.md`.
 
 **Tìm kiếm (model e5-small, đang dùng):**
 

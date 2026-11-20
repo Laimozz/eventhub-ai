@@ -79,7 +79,7 @@ RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất (và t�
 RELATED_CANDIDATE_COUNT = 100  # lấy 100 sự kiện giống nhất theo vector, rồi mới hỏi DB xem cái nào chưa kết thúc
 
 # ====== EMBEDDING (vector sự kiện) ======
-# Dùng 2 model, mỗi model cho 1 việc nó làm tốt nhất (đo trên evaluation/, 42 câu tìm kiếm, 62 sự kiện seed):
+# Dùng 2 model, mỗi model cho 1 việc nó làm tốt nhất (đo trên e2e_test/embedding_models/, 42 câu tìm kiếm, 62 sự kiện seed):
 #
 #   Model                                   | Tìm kiếm MRR@10 | Liên quan: cùng thể loại | RAM
 #   intfloat/multilingual-e5-small          | 0.976 (tốt nhất)| 72.6% (75.2% nếu trừ TB) | ~0.5GB
@@ -119,7 +119,7 @@ SEARCH_CANDIDATE_COUNT = 50   # mỗi cách (vector, từ khóa) lấy bấy nhi
 SEARCH_RRF_K = 60             # hằng số k của RRF, 60 là giá trị mặc định trong bài báo gốc và trong Elasticsearch
 # Trọng số của từng bảng khi gộp (RRF có trọng số, Elasticsearch và Azure AI Search đều hỗ trợ).
 # Vector là chính, từ khóa là phụ: full-text của PostgreSQL tách tiếng Việt theo âm tiết ("ứng dụng" -> "ứng", "dụng"),
-# nên hay khớp nhầm. Đo trên evaluation/ (e5-small): chỉ vector MRR 0.976, RRF 1:1 còn 0.945, RRF 3:1 là 0.964.
+# nên hay khớp nhầm. Đo trên e2e_test/embedding_models/ (e5-small): chỉ vector MRR 0.976, RRF 1:1 còn 0.945, RRF 3:1 là 0.964.
 # Từ khóa vẫn giúp bắt đúng tên riêng và tìm ra ngay sự kiện vừa tạo khi vector chưa kịp mã hóa.
 SEARCH_VECTOR_WEIGHT = 3.0
 SEARCH_KEYWORD_WEIGHT = 1.0

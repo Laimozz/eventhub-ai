@@ -38,7 +38,9 @@ Công thức điểm: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU
 
 Embedding, gợi ý liên quan, tìm kiếm và số liệu đánh giá: [docs/EMBEDDING_VA_TIM_KIEM.md](docs/EMBEDDING_VA_TIM_KIEM.md)
 
-So sánh hiệu năng với cách ghi log thẳng vào DB: [e2e_test/README.md](e2e_test/README.md)
+E2E test (2 nhóm, mỗi nhóm có README riêng): [e2e_test/README.md](e2e_test/README.md)
+- Hiệu năng ghi log stream so với ghi thẳng DB: [e2e_test/log_stream_performance/](e2e_test/log_stream_performance/README.md)
+- Chất lượng embedding (tìm kiếm, gợi ý liên quan): [e2e_test/embedding_models/](e2e_test/embedding_models/README.md)
 
 ## Cách chạy (Windows)
 

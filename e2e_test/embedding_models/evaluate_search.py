@@ -1,5 +1,5 @@
 # Đánh giá chất lượng tìm kiếm và gợi ý "liên quan" bằng số liệu.
-# Chạy (PostgreSQL phải đang chạy, trong thư mục evaluation):
+# Chạy (PostgreSQL phải đang chạy, trong thư mục e2e_test/embedding_models):
 #   python evaluate_search.py
 #   (muốn so model khác: đặt biến môi trường SEARCH_MODEL_NAME và/hoặc RELATED_MODEL_NAME trước khi chạy)
 #
@@ -22,7 +22,9 @@ import math
 import time
 
 EVALUATION_FOLDER = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(EVALUATION_FOLDER), "ai_service"))
+# Thư mục này nằm ở e2e_test/embedding_models, nên thư mục ai_service ở trên 2 cấp
+PROJECT_FOLDER = os.path.dirname(os.path.dirname(EVALUATION_FOLDER))
+sys.path.insert(0, os.path.join(PROJECT_FOLDER, "ai_service"))
 
 # từ file: ai_service/config.py - tên 2 model đang dùng, trọng số RRF đang dùng, có trừ trung bình không
 from config import SEARCH_MODEL_NAME, RELATED_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT, RELATED_MEAN_CENTERING

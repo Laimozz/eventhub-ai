@@ -16,7 +16,7 @@ model_lock = threading.Lock()
 
 def get_prefix(model_name):
     # Model họ e5 cần chữ "query: " phía trước (hướng dẫn của e5: so 2 thứ cùng loại thì dùng "query: " cho cả 2 phía;
-    # đo trên evaluation/ cũng tốt hơn "passage: "). Model khác (MiniLM, bge-m3...) không cần tiền tố
+    # đo trên e2e_test/embedding_models/ cũng tốt hơn "passage: "). Model khác (MiniLM, bge-m3...) không cần tiền tố
     if "e5" in model_name:
         return "query: "
     return ""
@@ -63,7 +63,7 @@ def encode_query(query_text):
 def make_event_text(event_row):
     # Ghép NỘI DUNG sự kiện thành 1 đoạn chữ để mã hóa: tên, thể loại, khách mời, mô tả.
     # Không đưa thành phố, địa chỉ, nhà tổ chức vào: các thông tin này giống nhau giữa nhiều sự kiện nên lấn át nội dung
-    # (đo trên evaluation/: có địa điểm thì 55.5% sự kiện "liên quan" chỉ là cùng thành phố, bỏ đi còn 35.2%,
+    # (đo trên e2e_test/embedding_models/: có địa điểm thì 55.5% sự kiện "liên quan" chỉ là cùng thành phố, bỏ đi còn 35.2%,
     # và tỷ lệ cùng thể loại tăng từ 60.0% lên 72.6%). Tìm theo thành phố vẫn được nhờ phần từ khóa của /search.
     # Tên thể loại chỉ là chữ giúp model hiểu ngữ cảnh, KHÔNG có luật "cùng thể loại thì gợi ý".
     part_list = [

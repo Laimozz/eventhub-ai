@@ -10,4 +10,4 @@ Model tìm kiếm: `intfloat/multilingual-e5-small`, model gợi ý liên quan: 
 Gợi ý liên quan (Precision@5 theo thể loại: trong 5 sự kiện giống nhất có bao nhiêu % cùng thể loại):
 - vector gốc (đang dùng): 81.0%
 - vector đã trừ trung bình: 79.0%
-Thời gian mã hóa 1 câu tìm kiếm (trung vị): 31.1 ms
+Thời gian mã hóa 1 câu tìm kiếm (trung vị): 29.8 ms

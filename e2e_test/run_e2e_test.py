@@ -93,6 +93,8 @@ def start_process(command_list, working_folder, log_file_path):
     environment = dict(os.environ)
     environment["LOG_DATA_FOLDER"] = RUN_DATA_FOLDER
     environment["PYTHONIOENCODING"] = "utf-8"   # để print tiếng Việt ra file không bị lỗi trên Windows
+    # Bài test này chỉ đo phần ghi log, nên tắt phần vector sự kiện (nạp model embedding tốn CPU và RAM lúc khởi động)
+    environment["EMBEDDING_ENABLED"] = "0"
 
     log_file = open(log_file_path, "w", encoding="utf-8")
     # hàm thư viện subprocess: chạy lệnh thành process riêng

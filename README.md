@@ -1,6 +1,8 @@
 # eventhub-ai
 
-Dịch vụ gợi ý sự kiện cho EventHub (FastAPI). **Không dùng vector user**: gợi ý dựa trên điểm yêu thích tính từ lượt xem, thời gian xem, độ cũ của lượt xem và các gợi ý bị bỏ qua.
+Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
+- **Không dùng vector user**: sở thích của user là điểm yêu thích tính từ lượt xem, thời gian xem, đặt vé, mua vé, độ cũ của hành vi và các gợi ý bị bỏ qua.
+- **Có vector sự kiện (embedding)**: dùng cho gợi ý sự kiện liên quan và tìm kiếm bằng chữ.
 
 ## Luồng chạy
 
@@ -8,10 +10,13 @@ Dịch vụ gợi ý sự kiện cho EventHub (FastAPI). **Không dùng vector u
 Log user:  POST /log -> hàng đợi RAM -> thread ghi file (chia theo user_id) -> file .batch
            -> worker.py (NUMBER_OF_PART thread) -> cập nhật log_data/score/user_<id>.json
 Gợi ý:     GET /recommend/... -> đọc file điểm của user + đọc sự kiện/vé từ PostgreSQL
+Vector:    admin/nhà tổ chức sửa sự kiện -> trigger ghi event_ai_sync_logs (DB) -> thread trong API mã hóa lại
+           đúng sự kiện đó -> ma trận vector trên RAM + file log_data/vectors/event_vectors.npz
+Tìm kiếm:  GET /search -> vector (embedding) + từ khóa (PostgreSQL full-text), gộp bằng RRF
 ```
 
 - Log user **không ghi vào DB** (tránh nghẽn). Log gốc được giữ lại trong `log_data/done/`.
-- DB chỉ dùng để **đọc** sự kiện và vé. Log admin hoặc nhà tổ chức sửa sự kiện vẫn do backend ghi DB như cũ.
+- DB dùng để đọc sự kiện và vé. Log admin/nhà tổ chức sửa sự kiện đi qua DB (bảng `event_ai_sync_logs`, ít và nhẹ), dịch vụ AI chỉ đánh dấu đã xử lý.
 - Cùng 1 user luôn do cùng 1 thread xử lý nên không cần khóa, thứ tự log luôn đúng.
 
 ## Các file (`ai_service/`)
@@ -20,13 +25,18 @@ Gợi ý:     GET /recommend/... -> đọc file điểm của user + đọc sự
 |---|---|
 | `config.py` | Mọi con số cấu hình: số thread, cỡ lô, hệ số công thức điểm, hệ số gợi ý, kết nối DB |
 | `log_queue.py` | Hàng đợi RAM, thread gom lô, chia log theo user_id, ghi file |
-| `main.py` | API nhận log và 3 API gợi ý |
+| `main.py` | API nhận log, các API gợi ý, API tìm kiếm. Khi bật thì chạy thread cập nhật vector sự kiện |
 | `worker.py` | Bật `NUMBER_OF_PART` thread, đọc file lô, tính điểm trên RAM, cứ `SCORE_SAVE_SECONDS` giây ghi file điểm của user 1 lần |
 | `score.py` | Công thức điểm yêu thích, phiên gợi ý, đọc/ghi file điểm |
-| `recommend.py` | 3 thành phần gợi ý |
-| `db.py` | Các câu SELECT tới PostgreSQL |
+| `recommend.py` | 3 thành phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm lai (RRF) |
+| `db.py` | Các câu truy vấn tới PostgreSQL |
+| `embedding.py` | Nạp model embedding 1 lần, mã hóa sự kiện và câu tìm kiếm |
+| `vector_store.py` | Kho vector sự kiện trên RAM + file `.npz`, tìm vector giống nhất |
+| `event_vector_sync.py` | Thread đọc `event_ai_sync_logs`, mã hóa lại sự kiện vừa thêm/sửa |
 
-Công thức chi tiết: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU_THICH.md)
+Công thức điểm: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU_THICH.md)
+
+Embedding, gợi ý liên quan, tìm kiếm và số liệu đánh giá: [docs/EMBEDDING_VA_TIM_KIEM.md](docs/EMBEDDING_VA_TIM_KIEM.md)
 
 So sánh hiệu năng với cách ghi log thẳng vào DB: [e2e_test/README.md](e2e_test/README.md)
 
@@ -39,6 +49,8 @@ Cửa sổ 1: uvicorn main:app --port 8000
 Cửa sổ 2: python worker.py
 Xem và thử API: http://127.0.0.1:8000/docs
 ```
+
+Lần chạy đầu, model embedding (`intfloat/multilingual-e5-small`, khoảng 470 MB) được tự tải từ Hugging Face, cần có mạng. Process API cần khoảng 1 GB RAM trống cho model. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
 
 Kết nối DB qua biến môi trường (mặc định là giá trị trong ngoặc): `DB_HOST` (localhost), `DB_PORT` (5433), `DB_NAME` (eventhub_db), `DB_USER` (postgres), `DB_PASSWORD` (123456). Thư mục dữ liệu: `LOG_DATA_FOLDER` (log_data).
 
@@ -78,6 +90,14 @@ Kết quả trả về:
 ```
 
 `session_id` để trống khi user chưa đăng nhập hoặc danh sách rỗng.
+
+### Gợi ý giống 1 sự kiện và tìm kiếm
+
+| API | Nội dung |
+|---|---|
+| `GET /recommend/similar/{event_id}?user_id=5` | Sự kiện giống 1 sự kiện theo vector (mục "Có thể bạn cũng thích"), kèm `similarity`. `user_id` không bắt buộc |
+| `GET /search?q=nhạc điện tử&top_k=10` | Tìm sự kiện chưa kết thúc bằng chữ, kèm `searchScore`, `vectorRank`, `keywordRank` |
+| `GET /vector-status` | Số sự kiện đã có vector và số sự kiện đang chờ tạo lại vector |
 
 ### `GET /queue-size`
 

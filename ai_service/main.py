@@ -14,12 +14,18 @@ import threading
 import time
 # thư viện chuẩn Python: uuid - tạo mã phiên gợi ý không bị trùng
 import uuid
-# từ file: config.py - hàm make_folders (tạo thư mục), số gợi ý mặc định, danh sách hành động hợp lệ
-from config import make_folders, DEFAULT_TOP_K, ALLOWED_ACTION_LIST
+# từ file: config.py - hàm make_folders (tạo thư mục), số gợi ý mặc định, danh sách hành động hợp lệ, bật/tắt embedding
+from config import make_folders, DEFAULT_TOP_K, ALLOWED_ACTION_LIST, EMBEDDING_ENABLED
 # từ file: log_queue.py - log_queue (hàng đợi RAM), stop_event (cờ dừng), writer_loop (việc của thread ghi file)
 from log_queue import log_queue, stop_event, writer_loop
-# từ file: recommend.py - 3 phần gợi ý
-from recommend import get_interested_events, get_related_events, get_hot_events
+# từ file: recommend.py - 3 phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm bằng chữ
+from recommend import get_interested_events, get_related_events, get_hot_events, get_similar_events, search_events
+# từ file: event_vector_sync.py - thread giữ vector sự kiện khớp với DB (theo log sửa sự kiện của admin/nhà tổ chức)
+from event_vector_sync import event_vector_loop
+# từ file: vector_store.py - đếm số sự kiện đã có vector
+from vector_store import count_vectors
+# từ file: db.py - lấy thông tin hiển thị của sự kiện, đếm số sự kiện đang chờ tạo vector
+from db import get_not_ended_events_by_ids, run_query
 
 
 @asynccontextmanager
@@ -33,7 +39,16 @@ async def lifespan(app):
     # hàm thư viện threading: bắt đầu chạy thread
     writer_thread.start()
 
+    # Bật thread tạo/cập nhật vector sự kiện (nạp model embedding, mã hóa sự kiện mới/vừa sửa)
+    vector_stop_event = threading.Event()
+    if EMBEDDING_ENABLED == True:
+        # daemon=True: thread đang mã hóa dở thì tắt app vẫn tắt được (lần sau tự làm lại vì log vẫn là PENDING)
+        vector_thread = threading.Thread(target=event_vector_loop, args=(vector_stop_event,), daemon=True)
+        vector_thread.start()
+
     yield
+
+    vector_stop_event.set()
 
     # --- Chạy khi app tắt: giương cờ dừng, đợi thread ghi nốt log còn lại ---
     stop_event.set()
@@ -157,3 +172,44 @@ def suggest_hot_events(user_id: int = 0, top_k: int = DEFAULT_TOP_K):
     event_list = get_hot_events(user_id, top_k, time.time())
     session_id = create_session(user_id, event_list)
     return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
+
+
+@app.get("/recommend/similar/{event_id}")
+def suggest_similar_events(event_id: int, user_id: int = 0, top_k: int = DEFAULT_TOP_K):
+    # Sự kiện giống 1 sự kiện (mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện), chỉ dựa vào vector
+    event_list = get_similar_events(event_id, top_k)
+    session_id = create_session(user_id, event_list)
+    return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
+
+
+@app.get("/search")
+def search(q: str, top_k: int = 10):
+    # Tìm sự kiện CHƯA KẾT THÚC bằng chữ: lai vector + từ khóa, gộp bằng RRF
+    query_text = q.strip()
+    if query_text == "":
+        return {"query": q, "event_list": []}
+
+    ranked_list = search_events(query_text, top_k, True)
+
+    id_list = []
+    for ranked in ranked_list:
+        id_list.append(ranked[1])
+    event_list = get_not_ended_events_by_ids(id_list)
+
+    # Kèm điểm để dễ kiểm tra: điểm RRF, hạng theo vector, hạng theo từ khóa (0 = không có trong bảng đó)
+    ranked_by_id = {}
+    for ranked in ranked_list:
+        ranked_by_id[ranked[1]] = ranked
+    for event_data in event_list:
+        ranked = ranked_by_id[event_data["id"]]
+        event_data["searchScore"] = round(ranked[0], 5)
+        event_data["vectorRank"] = ranked[2]
+        event_data["keywordRank"] = ranked[3]
+    return {"query": q, "event_list": event_list}
+
+
+@app.get("/vector-status")
+def get_vector_status():
+    # Xem đã có bao nhiêu sự kiện có vector và còn bao nhiêu sự kiện đang chờ tạo lại vector
+    row_list = run_query("SELECT COUNT(*) AS pending_count FROM event_ai_sync_logs WHERE status = 'PENDING'", {})
+    return {"vector_count": count_vectors(), "pending_change_count": row_list[0]["pending_count"]}

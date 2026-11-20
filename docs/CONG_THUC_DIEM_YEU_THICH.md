@@ -39,7 +39,7 @@ Lý do chọn số:
 
 Sự kiện đã mua (`bought = true`):
 - **Không hiện lại** ở phần "đang quan tâm" và "đang hot", vì user đã có vé rồi. Muốn vẫn hiện thì đặt `HIDE_BOUGHT_EVENTS = False`.
-- **Vẫn là sự kiện gốc** của phần "liên quan". Ví dụ user mua vé concert, phần "liên quan" sẽ đưa ra các concert khác, sự kiện cùng nhà tổ chức, cùng thành phố.
+- **Vẫn là sự kiện gốc** của phần "liên quan". Ví dụ user mua vé concert, phần "liên quan" sẽ đưa ra các sự kiện có nội dung giống nhất theo embedding (các concert, lễ hội âm nhạc khác).
 - **Nhớ `BUY_MEMORY_DAYS = 90` ngày:** sự kiện mua trong 90 ngày gần đây luôn là sự kiện gốc (trọng số 1) của phần "liên quan", dù điểm đã giảm thấp. Lý do: user chỉ mua 1 đến 3 lần mỗi năm, nếu chỉ dựa vào điểm (10 điểm sau 5 tuần còn dưới 0.5) thì gu của họ bị quên quá nhanh. Algolia cũng tính hồ sơ sở thích từ hành vi 90 ngày gần nhất.
 - Điểm vẫn giảm dần theo ngày như mọi điểm khác: 10 điểm sau 1 tuần còn 5. Sau 90 ngày thì sự kiện đã mua chỉ còn ảnh hưởng qua điểm.
 
@@ -100,7 +100,7 @@ User xem sự kiện A 60 giây (2.0 điểm), 7 ngày sau xem lại A 120 giây
 | API | Cách tính | Điều kiện |
 |---|---|---|
 | `GET /recommend/interest/{user_id}` | Sự kiện có điểm yêu thích ≥ `MIN_INTEREST_SCORE`, điểm cao trước | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`), chưa mua |
-| `GET /recommend/related/{user_id}` | Sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) và 3 sự kiện điểm cao nhất (trọng số = điểm / điểm cao nhất). Điểm liên quan của ứng viên = Σ trọng_số_gốc × (3 nếu cùng thể loại + 2 nếu cùng nhà tổ chức + 1 nếu cùng thành phố + 10 × độ giống chữ do PostgreSQL tính) | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
+| `GET /recommend/related/{user_id}` | Sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) và 3 sự kiện điểm cao nhất (trọng số = điểm / điểm cao nhất). Điểm liên quan của ứng viên = Σ (trọng_số_gốc × cosine(vector gốc, vector ứng viên)) / Σ trọng_số_gốc. **Chỉ dựa vào embedding**, không có luật cộng điểm theo thể loại, nhà tổ chức hay thành phố (xem docs/EMBEDDING_VA_TIM_KIEM.md) | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
 | `GET /recommend/hot` | Số vé đã bán / số ngày đã mở bán (tối thiểu 1 ngày), lấy top | Chưa kết thúc, bỏ sự kiện điểm âm và sự kiện đã mua của user (nếu đã đăng nhập) |
 
 Sự kiện gốc ở nhóm "liên quan" **có thể đã kết thúc**: user vừa xem 1 concert đã diễn ra vẫn cho thấy họ thích concert. Còn sự kiện được gợi ý thì luôn phải chưa kết thúc.

@@ -1,18 +1,22 @@
-# 3 phần gợi ý (KHÔNG dùng vector user):
+# 3 phần gợi ý (KHÔNG dùng vector user) và tìm kiếm bằng chữ:
 #   1. Sự kiện đang quan tâm : sự kiện user có điểm cao nhất, chưa kết thúc
-#   2. Sự kiện liên quan     : giống các sự kiện đang quan tâm (thể loại, nhà tổ chức, thành phố, chữ trong tên/mô tả)
+#   2. Sự kiện liên quan     : sự kiện có VECTOR (embedding) giống nhất với các sự kiện đang quan tâm / vừa mua
 #   3. Sự kiện đang hot      : số vé đã bán / số ngày mở bán
+#   Tìm kiếm (/search)       : lai giữa vector và từ khóa, gộp bằng RRF
 
-# từ file: config.py - các con số cho phần gợi ý
+# từ file: config.py - các con số cho phần gợi ý và tìm kiếm
 from config import (
-    MIN_INTEREST_SCORE, RELATED_BASE_EVENT_COUNT, RELATED_MAX_FROM_DB,
-    RELATED_SAME_CATEGORY_SCORE, RELATED_SAME_ORGANIZER_SCORE, RELATED_SAME_CITY_SCORE, RELATED_SAME_WORD_SCORE,
-    HOT_MIN_DAYS, HIDE_BOUGHT_EVENTS,
+    MIN_INTEREST_SCORE, RELATED_BASE_EVENT_COUNT, RELATED_CANDIDATE_COUNT, HOT_MIN_DAYS, HIDE_BOUGHT_EVENTS,
+    SEARCH_CANDIDATE_COUNT, SEARCH_RRF_K, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT,
 )
-# từ file: score.py - lấy danh sách [điểm bây giờ, event_id] của user
+# từ file: score.py - lấy danh sách [điểm bây giờ, event_id, đã mua, mới mua] của user
 from score import get_user_score_list
 # từ file: db.py - các câu truy vấn sự kiện
-from db import get_not_ended_events_by_ids, get_base_events, find_related_events_in_db, find_hot_events_in_db
+from db import get_not_ended_events_by_ids, find_hot_events_in_db, search_events_by_keyword, get_not_ended_event_ids
+# từ file: vector_store.py - lấy vector của 1 sự kiện, tìm sự kiện có vector giống nhất
+from vector_store import get_vector, find_similar
+# từ file: embedding.py - mã hóa câu tìm kiếm thành vector
+from embedding import encode_query
 
 # Lấy tối đa bấy nhiêu sự kiện từ file điểm để hỏi DB (tránh câu truy vấn quá dài)
 MAX_EVENT_TO_CHECK = 200
@@ -52,26 +56,6 @@ def get_interested_events(user_id, top_k, now_time):
     return result_list
 
 
-def make_search_words(event_name):
-    # Tách tên sự kiện thành các từ, nối bằng " or " để PostgreSQL tìm sự kiện có ÍT NHẤT 1 từ giống
-    # Ví dụ: "Đêm nhạc Rock 2026" -> "đêm or nhạc or rock or 2026"
-    raw_word_list = event_name.lower().split()
-
-    # --- Giai đoạn 1: bỏ ký tự đặc biệt trong từng từ, chỉ giữ từ có từ 2 ký tự trở lên ---
-    clean_word_list = []
-    for raw_word in raw_word_list:
-        clean_word = ""
-        for character in raw_word:
-            if character.isalnum():
-                clean_word = clean_word + character
-        if len(clean_word) >= 2:
-            if clean_word not in clean_word_list:
-                clean_word_list.append(clean_word)
-
-    # --- Giai đoạn 2: nối lại ---
-    return " or ".join(clean_word_list)
-
-
 def get_related_events(user_id, top_k, now_time):
     # Phần 2: sự kiện liên quan tới các sự kiện đang quan tâm (chưa kết thúc)
     score_list = get_user_score_list(user_id, now_time)
@@ -107,39 +91,46 @@ def get_related_events(user_id, top_k, now_time):
     if len(base_weight_by_id) == 0:
         return []
 
-    # --- Bước 2: với mỗi sự kiện gốc, lấy sự kiện giống nó từ DB, cộng dồn điểm (nhân trọng số) ---
-    score_dict = {
-        "category": RELATED_SAME_CATEGORY_SCORE,
-        "organizer": RELATED_SAME_ORGANIZER_SCORE,
-        "city": RELATED_SAME_CITY_SCORE,
-        "word": RELATED_SAME_WORD_SCORE,
-    }
+    # --- Bước 2: với mỗi sự kiện gốc, so vector của nó với vector của mọi sự kiện khác ---
+    # Điểm liên quan = trung bình có trọng số của độ giống cosine với các sự kiện gốc (từ -1 đến 1, càng lớn càng giống).
+    # Hoàn toàn dựa vào embedding, KHÔNG có luật cộng điểm theo thể loại / nhà tổ chức / thành phố.
     total_score_by_id = {}
-    base_event_list = get_base_events(list(base_weight_by_id.keys()))
-    for base_event in base_event_list:
-        base_weight = base_weight_by_id[base_event["id"]]
-        search_words = make_search_words(base_event["name"])
-        related_row_list = find_related_events_in_db(base_event, search_words, score_dict, RELATED_MAX_FROM_DB)
+    total_weight = 0.0
+    for base_id in base_weight_by_id:
+        base_vector = get_vector(base_id)
+        # Sự kiện gốc chưa có vector (vừa tạo, thread chưa kịp mã hóa) thì bỏ qua
+        if base_vector is not None:
+            base_weight = base_weight_by_id[base_id]
+            total_weight = total_weight + base_weight
+            for similar_pair in find_similar(base_vector, RELATED_CANDIDATE_COUNT):
+                similarity = similar_pair[0]
+                event_id = similar_pair[1]
+                if event_id not in skip_id_list and event_id not in base_weight_by_id:
+                    old_total = total_score_by_id.get(event_id, 0.0)
+                    total_score_by_id[event_id] = old_total + base_weight * similarity
 
-        for related_row in related_row_list:
-            if related_row["id"] not in skip_id_list:
-                old_total = total_score_by_id.get(related_row["id"], 0.0)
-                total_score_by_id[related_row["id"]] = old_total + base_weight * float(related_row["related_score"])
+    if total_weight == 0:
+        return []
 
-    # --- Bước 3: xếp điểm giảm dần, lấy thông tin để hiển thị ---
+    # --- Bước 3: xếp điểm giảm dần, chỉ giữ sự kiện chưa kết thúc, lấy thông tin để hiển thị ---
     total_pair_list = []
     for event_id in total_score_by_id:
-        total_pair_list.append([total_score_by_id[event_id], event_id])
+        total_pair_list.append([total_score_by_id[event_id] / total_weight, event_id])
     total_pair_list.sort(reverse=True)
+
+    candidate_id_list = []
+    for total_pair in total_pair_list:
+        candidate_id_list.append(total_pair[1])
+    not_ended_id_list = get_not_ended_event_ids(candidate_id_list)
 
     top_id_list = []
     for total_pair in total_pair_list:
-        if len(top_id_list) < top_k:
+        if total_pair[1] in not_ended_id_list and len(top_id_list) < top_k:
             top_id_list.append(total_pair[1])
 
     result_list = get_not_ended_events_by_ids(top_id_list)
     for event_data in result_list:
-        event_data["relatedScore"] = round(total_score_by_id[event_data["id"]], 4)
+        event_data["relatedScore"] = round(total_score_by_id[event_data["id"]] / total_weight, 4)
     return result_list
 
 
@@ -175,4 +166,103 @@ def get_hot_events(user_id, top_k, now_time):
         hot_row = hot_row_by_id[event_data["id"]]
         event_data["soldTicketCount"] = int(hot_row["sold_ticket_count"])
         event_data["hotScore"] = round(float(hot_row["hot_score"]), 4)
+    return result_list
+
+
+def rank_by_vector(query_text, limit):
+    # Xếp hạng sự kiện theo độ giống nghĩa giữa câu tìm kiếm và nội dung sự kiện. Trả về list event_id
+    query_vector = encode_query(query_text)
+    id_list = []
+    for similar_pair in find_similar(query_vector, limit):
+        id_list.append(similar_pair[1])
+    return id_list
+
+
+def rank_by_keyword(query_text, limit, only_not_ended):
+    # Xếp hạng sự kiện theo chữ khớp (full-text search của PostgreSQL). Trả về list event_id
+    id_list = []
+    for row in search_events_by_keyword(query_text, limit, only_not_ended):
+        id_list.append(row["id"])
+    return id_list
+
+
+def merge_by_rrf(ranked_list_list, weight_list):
+    # Gộp nhiều bảng xếp hạng bằng RRF (Reciprocal Rank Fusion) có trọng số:
+    #   điểm RRF(sự kiện) = tổng của trọng_số_bảng / (SEARCH_RRF_K + thứ hạng của sự kiện trong từng bảng)
+    # Chỉ dùng thứ hạng, không dùng điểm gốc, nên không cần chỉnh trọng số giữa 2 cách (điểm cosine và điểm từ khóa
+    # khác thang đo). Đây là cách gộp mặc định của hybrid search trong Elasticsearch, OpenSearch, Azure AI Search.
+    rrf_score_by_id = {}
+    for list_number in range(len(ranked_list_list)):
+        ranked_list = ranked_list_list[list_number]
+        weight = weight_list[list_number]
+        for index in range(len(ranked_list)):
+            event_id = ranked_list[index]
+            rank = index + 1
+            old_score = rrf_score_by_id.get(event_id, 0.0)
+            rrf_score_by_id[event_id] = old_score + weight / (SEARCH_RRF_K + rank)
+
+    pair_list = []
+    for event_id in rrf_score_by_id:
+        pair_list.append([rrf_score_by_id[event_id], event_id])
+    pair_list.sort(reverse=True)
+    return pair_list
+
+
+def search_events(query_text, top_k, only_not_ended):
+    # Tìm sự kiện bằng chữ: lai vector (hiểu nghĩa: "nhạc sống cuối tuần" ra "live concert")
+    # và từ khóa (khớp đúng tên riêng: "Đen Vâu", "Marathon"), gộp bằng RRF.
+    # Trả về list [điểm RRF, event_id, hạng theo vector, hạng theo từ khóa] (hạng = 0 nghĩa là không có trong bảng đó)
+
+    # --- Bước 1: xếp hạng theo từng cách ---
+    vector_id_list = rank_by_vector(query_text, SEARCH_CANDIDATE_COUNT)
+    if only_not_ended == True:
+        # Lọc sự kiện đã kết thúc khỏi bảng vector trước khi gộp, để thứ hạng 2 bảng tính trên cùng tập sự kiện
+        not_ended_id_list = get_not_ended_event_ids(vector_id_list)
+        filtered_id_list = []
+        for event_id in vector_id_list:
+            if event_id in not_ended_id_list:
+                filtered_id_list.append(event_id)
+        vector_id_list = filtered_id_list
+    keyword_id_list = rank_by_keyword(query_text, SEARCH_CANDIDATE_COUNT, only_not_ended)
+
+    # --- Bước 2: gộp bằng RRF, lấy top_k ---
+    result_list = []
+    for pair in merge_by_rrf([vector_id_list, keyword_id_list], [SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT]):
+        if len(result_list) < top_k:
+            event_id = pair[1]
+            vector_rank = 0
+            if event_id in vector_id_list:
+                vector_rank = vector_id_list.index(event_id) + 1
+            keyword_rank = 0
+            if event_id in keyword_id_list:
+                keyword_rank = keyword_id_list.index(event_id) + 1
+            result_list.append([pair[0], event_id, vector_rank, keyword_rank])
+    return result_list
+
+
+def get_similar_events(event_id, top_k):
+    # Sự kiện giống 1 sự kiện cho trước (dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
+    # Chỉ dựa vào vector, chỉ lấy sự kiện chưa kết thúc. Sự kiện chưa có vector thì trả về list rỗng
+    base_vector = get_vector(event_id)
+    if base_vector is None:
+        return []
+
+    # --- Bước 1: lấy các sự kiện có vector giống nhất (bỏ chính nó) ---
+    similarity_by_id = {}
+    candidate_id_list = []
+    for similar_pair in find_similar(base_vector, RELATED_CANDIDATE_COUNT):
+        if similar_pair[1] != event_id:
+            candidate_id_list.append(similar_pair[1])
+            similarity_by_id[similar_pair[1]] = similar_pair[0]
+
+    # --- Bước 2: chỉ giữ sự kiện chưa kết thúc, lấy top_k, kèm độ giống ---
+    not_ended_id_list = get_not_ended_event_ids(candidate_id_list)
+    top_id_list = []
+    for candidate_id in candidate_id_list:
+        if candidate_id in not_ended_id_list and len(top_id_list) < top_k:
+            top_id_list.append(candidate_id)
+
+    result_list = get_not_ended_events_by_ids(top_id_list)
+    for event_data in result_list:
+        event_data["similarity"] = round(similarity_by_id[event_data["id"]], 4)
     return result_list

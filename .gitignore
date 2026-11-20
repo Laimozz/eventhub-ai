@@ -13,3 +13,6 @@ ai_service/log_data/
 # Du lieu va ket qua sinh ra khi chay e2e test
 e2e_test/run_data/
 e2e_test/results/
+
+# Model embedding cache (neu dat HF_HOME trong du an)
+.hf_cache/

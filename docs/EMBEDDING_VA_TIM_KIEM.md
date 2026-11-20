@@ -1,0 +1,125 @@
+# Embedding sự kiện, gợi ý liên quan và tìm kiếm bằng chữ
+
+Phần này dùng **vector của sự kiện** (embedding), **không dùng vector user**. Sở thích của user vẫn là điểm yêu thích tính từ log (xem `CONG_THUC_DIEM_YEU_THICH.md`).
+
+## 1. Model embedding
+
+| Model | Số chiều | RAM trống cần | Ghi chú |
+|---|---|---|---|
+| **`intfloat/multilingual-e5-small`** (mặc định) | 384 | khoảng 1 GB | Đa ngôn ngữ (có tiếng Việt), huấn luyện cho bài toán tìm kiếm |
+| `intfloat/multilingual-e5-base` | 768 | khoảng 2 GB | Cùng họ, lớn hơn. Nên dùng nếu máy đủ RAM |
+| `BAAI/bge-m3` | 1024 | khoảng 4 GB | Chất lượng cao nhất, nên có GPU |
+| `paraphrase-multilingual-MiniLM-L12-v2` | 384 | khoảng 1 GB | Model nhánh cũ của nhóm dùng. Huấn luyện để so độ giống câu |
+
+Đổi model: đặt biến môi trường `EMBEDDING_MODEL_NAME` hoặc sửa `config.py`. Vector cũ tự được tạo lại.
+
+**Vì sao mặc định là e5-small:** máy chạy thử (RAM 16 GB, lúc chạy chỉ còn khoảng 1.5 GB trống) không nạp được e5-base: Windows báo "paging file is too small" (lỗi 1455) và chương trình tắt đột ngột. e5-small nạp được và cho kết quả tìm kiếm tốt nhất trong các model đã đo (mục 6).
+
+**Tiền tố của e5:** model họ e5 cần chữ `query: ` hoặc `passage: ` phía trước. Theo hướng dẫn của e5, khi so hai thứ cùng loại thì dùng `query: ` cho cả hai. Đo trên bộ đánh giá của dự án, dùng `query: ` cho cả sự kiện lẫn câu tìm kiếm tốt hơn ở cả tìm kiếm (Recall@5 0.933 lên 0.976) lẫn gợi ý liên quan. Vì vậy mỗi sự kiện chỉ cần **1 vector**.
+
+## 2. Chữ nào của sự kiện được đem đi mã hóa
+
+```
+<tên sự kiện>. Thể loại: <tên thể loại>. Khách mời: <tên (vai trò)>, .... <mô tả>
+```
+
+**Không** đưa thành phố, địa chỉ, nhà tổ chức vào. Các thông tin này giống nhau giữa nhiều sự kiện nên lấn át nội dung. Đo với e5-small:
+
+| Đoạn chữ đem mã hóa | Tìm kiếm (vector) MRR@10 | Liên quan: cùng thể loại | Liên quan: cùng thành phố |
+|---|---|---|---|
+| Đủ: tên, thể loại, thành phố, địa chỉ, nhà tổ chức, khách mời, mô tả | 0.952 | 60.0% | 55.5% |
+| Bỏ địa chỉ, nhà tổ chức | 0.976 | 65.5% | 49.0% |
+| **Tên, thể loại, khách mời, mô tả (đang dùng)** | **0.976** | **72.6%** | **35.2%** |
+| Bỏ cả thể loại | 0.976 | 66.5% | 34.5% |
+
+Ví dụ thật trước và sau khi sửa: user mua vé "Tây Đô SoundFest" (lễ hội âm nhạc ở Cần Thơ). Trước đây được gợi ý đua xe đạp, hội thảo nông nghiệp, fintech, toàn là sự kiện **ở Cần Thơ**. Sau khi sửa thì được gợi ý Monsoon Music Festival, Đen Vâu, Anh Trai Say Hi, tức là các sự kiện **âm nhạc**.
+
+Tên thể loại chỉ là chữ giúp model hiểu ngữ cảnh, **không có luật "cùng thể loại thì gợi ý"**.
+
+## 3. Lưu vector: RAM và file `.npz`, không dùng cơ sở dữ liệu vector
+
+- Vector nằm trong 1 ma trận numpy trên RAM, lưu thêm ra `log_data/vectors/event_vectors.npz` để khởi động lại không phải mã hóa lại.
+- So 1 vector với tất cả sự kiện = 1 phép nhân ma trận (vector đã chuẩn hóa nên tích vô hướng chính là cosine). Vài nghìn sự kiện mất dưới 1 ms.
+- ChromaDB, pgvector hay FAISS chỉ cần khi có hàng triệu vector. Ở quy mô EventHub, chúng chỉ làm thêm việc cài đặt mà không nhanh hơn.
+- File vector ghi kèm tên model, tiền tố và phiên bản cách ghép chữ. Đổi bất kỳ thứ nào thì vector tự được tạo lại hết.
+
+## 4. Cập nhật vector khi admin / nhà tổ chức thêm hoặc sửa sự kiện
+
+Log thay đổi sự kiện đi qua **DB** (nhẹ, ít), log user đi qua **stream** (nhiều, nặng). Đây đúng là định hướng ban đầu của dự án.
+
+```
+Admin/nhà tổ chức sửa sự kiện, khách mời, loại vé
+  → trigger của backend ghi event_ai_sync_logs (status = PENDING; sửa nhiều lần liên tiếp tự gộp thành 1 dòng)
+  → thread event_vector_sync (trong process API) cứ 5 giây đọc các dòng PENDING
+  → chỉ mã hóa lại đúng các sự kiện đó, cập nhật ma trận, lưu file
+  → đánh dấu PROCESSED, nhưng CHỈ khi updated_at chưa đổi
+```
+
+- **Không bỏ sót lần sửa:** nếu sự kiện bị sửa thêm lần nữa trong lúc đang mã hóa, `updated_at` đã đổi nên dòng log vẫn là PENDING, và lần sau sẽ mã hóa lại.
+- **Không mất việc khi tắt ngang:** lưu file vector xong mới đánh dấu PROCESSED.
+- **Sự kiện bị xóa:** có dòng log nhưng không còn trong DB thì xóa vector.
+- **Lần đầu chạy** (chưa có file vector, hoặc đổi model): mã hóa toàn bộ sự kiện. 62 sự kiện mất khoảng 4 giây.
+- **Đã chạy thử thật:** sửa sự kiện 12 thì log chuyển PENDING → PROCESSED sau vài giây, đúng 1 vector được tạo lại.
+- Model chỉ nạp 1 lần, trong process API, dùng chung cho tìm kiếm và cho thread cập nhật vector.
+- Xem trạng thái: `GET /vector-status` (số sự kiện đã có vector, số sự kiện đang chờ).
+
+## 5. Gợi ý liên quan và tìm kiếm
+
+### `GET /recommend/related/{user_id}`: liên quan tới sở thích của user
+```
+sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) + 3 sự kiện điểm yêu thích cao nhất (trọng số = điểm / điểm cao nhất)
+điểm liên quan(e) = Σ trọng_số_gốc × cosine(vector gốc, vector e) / Σ trọng_số_gốc
+```
+Chỉ giữ sự kiện chưa kết thúc. Bỏ ra: sự kiện gốc, sự kiện đã mua, sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện bị điểm âm.
+
+### `GET /recommend/similar/{event_id}`: giống 1 sự kiện
+Dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện. Lấy các sự kiện có cosine lớn nhất với sự kiện đó, chưa kết thúc.
+
+### `GET /search?q=...`: tìm bằng chữ (hybrid search)
+```
+Bảng 1 (vector): cosine(vector câu tìm kiếm, vector sự kiện), lấy 50 sự kiện đầu
+Bảng 2 (từ khóa): full-text PostgreSQL, khớp ít nhất 1 từ (giống BM25), lấy 50 sự kiện đầu
+Gộp bằng RRF có trọng số: điểm(e) = 3 / (60 + hạng trong bảng 1) + 1 / (60 + hạng trong bảng 2)
+Chỉ giữ sự kiện chưa kết thúc
+```
+- **RRF (Reciprocal Rank Fusion, Cormack và cộng sự, 2009)** chỉ dùng thứ hạng nên không phải cân hai thang điểm khác nhau. Đây là cách gộp mặc định của hybrid search trong Elasticsearch, OpenSearch và Azure AI Search, k = 60 là giá trị mặc định của chúng.
+- **Trọng số vector 3, từ khóa 1:** full-text PostgreSQL tách tiếng Việt theo âm tiết ("ứng dụng" thành "ứng", "dụng"), nên hay khớp nhầm. Ví dụ "lập trình React và ứng dụng di động" bị các hội thảo AI có chữ "ứng dụng" chen lên trước. Vì vậy từ khóa chỉ đóng vai trò phụ. Elasticsearch và Azure AI Search cũng hỗ trợ đặt trọng số cho từng bảng.
+- **Vì sao vẫn giữ từ khóa** dù vector đơn thuần nhỉnh hơn trên bộ đánh giá: từ khóa bắt chính xác tên riêng, mã số, và **tìm ra ngay sự kiện vừa tạo** khi vector chưa kịp mã hóa.
+- Kết quả kèm `vectorRank`, `keywordRank`, `searchScore` để kiểm tra vì sao sự kiện được xếp ở đó.
+- Câu tìm kiếm được nhớ (cache 256 câu gần nhất), tìm lại thì không phải mã hóa lại. Mã hóa 1 câu mới mất khoảng 26 ms trên CPU.
+
+## 6. Đánh giá bằng số liệu (`evaluation/`)
+
+Bộ đánh giá: **42 câu tìm kiếm** viết theo lời người dùng (không chép tên sự kiện, có cả câu gõ không dấu), mỗi câu có danh sách sự kiện đúng, trên **62 sự kiện** dữ liệu seed của backend. Chạy: `cd evaluation; python evaluate_search.py`.
+
+**Tìm kiếm (model e5-small):**
+
+| Cách tìm | Recall@5 | MRR@10 | nDCG@10 |
+|---|---|---|---|
+| Chỉ từ khóa (PostgreSQL full-text) | 0.879 | 0.893 | 0.889 |
+| Chỉ vector (embedding) | **0.976** | **0.976** | **0.970** |
+| Lai RRF trọng số 1:1 | 0.970 | 0.945 | 0.948 |
+| **Lai RRF trọng số 3:1 (đang dùng)** | **0.976** | 0.964 | 0.963 |
+
+**So sánh model (cùng cách ghép chữ):**
+
+| Model | Tìm bằng vector: Recall@5 / MRR@10 | Liên quan: cùng thể loại trong 5 sự kiện giống nhất |
+|---|---|---|
+| **multilingual-e5-small** | **0.976 / 0.976** | 72.6% |
+| paraphrase-multilingual-MiniLM-L12-v2 (nhánh cũ) | 0.940 / 0.862 | **81.0%** |
+
+Nhận xét:
+- Vector tìm tốt hơn hẳn từ khóa, nhất là với câu hỏi diễn đạt khác chữ trong sự kiện ("chạy bộ ngắm biển" ra các giải marathon ven biển).
+- e5-small tìm kiếm tốt hơn MiniLM rõ rệt (MRR 0.976 so với 0.862). MiniLM lại gom sự kiện cùng chủ đề mạnh hơn (81% so với 72.6%), vì nó được huấn luyện để so độ giống câu. Dự án chọn e5-small vì tìm kiếm là phần người dùng thấy trực tiếp. Chạy 2 model cùng lúc thì tốn gấp đôi RAM.
+- "Cùng thể loại" chỉ là **thước đo gián tiếp** cho gợi ý liên quan (thể loại dùng làm đáp án để chấm, không dùng để gợi ý). Một vài sự kiện seed còn gắn sai thể loại (ví dụ sự kiện 75 "Tech & AI Summit" ghi là Thể thao).
+
+**Hạn chế cần nói khi trình bày:**
+- Bộ đánh giá nhỏ (42 câu, 62 sự kiện) và do chính dự án soạn. Khác biệt 0.01 tương đương 1 câu hỏi, chưa đủ để kết luận chắc chắn.
+- Trọng số RRF 3:1, cách ghép chữ và tiền tố đều được chọn dựa trên chính bộ đánh giá này, nên số liệu có thể lạc quan hơn thực tế. Muốn chặt chẽ hơn thì cần thêm bộ câu hỏi mới để kiểm tra lại.
+- Full-text của PostgreSQL chưa xử lý gõ không dấu (cần extension `unaccent`). Câu gõ không dấu hiện chủ yếu dựa vào vector.
+
+## 7. Tham khảo
+- Wang và cộng sự, "Multilingual E5 Text Embeddings: A Technical Report" (2024), và hướng dẫn dùng tiền tố trên trang model `intfloat/multilingual-e5-small`.
+- Cormack, Clarke, Buettcher, "Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods" (SIGIR 2009).
+- Tài liệu hybrid search và RRF của Elasticsearch, OpenSearch, Azure AI Search (k = 60, có trọng số cho từng bảng).
+- Chen và cộng sự, "BGE M3-Embedding" (2024), cho lựa chọn `BAAI/bge-m3` khi có máy mạnh.

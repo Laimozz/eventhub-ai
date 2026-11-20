@@ -75,14 +75,47 @@ SCORE_REMOVE_BELOW = 0.05
 # ====== GỢI Ý ======
 DEFAULT_TOP_K = 6              # mỗi API trả về bao nhiêu sự kiện nếu không truyền top_k
 MIN_INTEREST_SCORE = 0.5       # điểm từ mức này trở lên mới coi là "đang quan tâm"
-RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất làm gốc để tìm sự kiện liên quan
-RELATED_MAX_FROM_DB = 50       # mỗi sự kiện gốc lấy tối đa 50 sự kiện liên quan từ DB
+RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất (và tối đa 3 sự kiện mới mua) làm gốc để tìm sự kiện liên quan
+RELATED_CANDIDATE_COUNT = 100  # lấy 100 sự kiện giống nhất theo vector, rồi mới hỏi DB xem cái nào chưa kết thúc
 
-# Điểm giống nhau giữa sự kiện gốc và 1 sự kiện khác
-RELATED_SAME_CATEGORY_SCORE = 3.0   # cùng thể loại
-RELATED_SAME_ORGANIZER_SCORE = 2.0  # cùng nhà tổ chức
-RELATED_SAME_CITY_SCORE = 1.0       # cùng thành phố
-RELATED_SAME_WORD_SCORE = 10.0      # nhân với độ giống chữ trong tên/mô tả (PostgreSQL tính, thường 0 đến 0.1)
+# ====== EMBEDDING (vector sự kiện) ======
+# Chọn model theo RAM trống của máy chạy dịch vụ (đều hỗ trợ tiếng Việt, đều được huấn luyện cho bài toán tìm kiếm):
+#   "intfloat/multilingual-e5-small" : 384 chiều, cần khoảng 1GB RAM trống   (mặc định, chạy được trên máy yếu)
+#   "intfloat/multilingual-e5-base"  : 768 chiều, cần khoảng 2GB RAM trống   (chất lượng tốt hơn, nên dùng nếu đủ RAM)
+#   "BAAI/bge-m3"                    : 1024 chiều, cần khoảng 4GB RAM trống  (chất lượng cao nhất, nên có GPU)
+# Thiếu RAM khi nạp model thì Windows báo lỗi "paging file is too small" hoặc chương trình tắt đột ngột.
+# Đổi model thì vector cũ tự bị bỏ và tạo lại hết khi khởi động.
+EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "intfloat/multilingual-e5-small")
+# Model họ e5 cần tiền tố trước chữ. Hướng dẫn của e5: so 2 thứ cùng loại (sự kiện với sự kiện) thì dùng "query: "
+# cho cả 2 phía. Đo trên bộ đánh giá của dự án (evaluation/), dùng "query: " cho cả câu tìm kiếm lẫn sự kiện tốt hơn
+# dùng "passage: " cho sự kiện ở cả gợi ý liên quan lẫn tìm kiếm, nên chỉ cần 1 vector cho mỗi sự kiện.
+# Model khác (bge-m3, MiniLM...) không cần tiền tố
+EMBEDDING_PREFIX = ""
+if "e5" in EMBEDDING_MODEL_NAME:
+    EMBEDDING_PREFIX = "query: "
+EMBEDDING_BATCH_SIZE = 16             # mã hóa bấy nhiêu sự kiện 1 lần
+# Bật/tắt phần vector (1 = bật). Bài test hiệu năng ghi log tắt đi để chỉ đo phần nhận log
+EMBEDDING_ENABLED = os.getenv("EMBEDDING_ENABLED", "1") == "1"
+
+VECTOR_FOLDER = os.path.join(BASE_FOLDER, "vectors")
+VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
+
+# Cứ bấy nhiêu giây xem bảng event_ai_sync_logs (admin/nhà tổ chức thêm hoặc sửa sự kiện) 1 lần
+EVENT_SYNC_SECONDS = 5
+EVENT_SYNC_MAX_PER_ROUND = 200        # mỗi lần lấy tối đa bấy nhiêu sự kiện cần tạo lại vector
+
+# ====== TÌM KIẾM BẰNG CHỮ (/search) ======
+# Lai 2 cách rồi gộp bằng RRF (Reciprocal Rank Fusion), giống hybrid search của Elasticsearch, Azure AI Search:
+#   điểm RRF = tổng của 1 / (SEARCH_RRF_K + thứ hạng trong từng danh sách)
+SEARCH_CANDIDATE_COUNT = 50   # mỗi cách (vector, từ khóa) lấy bấy nhiêu kết quả trước khi gộp
+SEARCH_RRF_K = 60             # hằng số k của RRF, 60 là giá trị mặc định trong bài báo gốc và trong Elasticsearch
+# Trọng số của từng bảng khi gộp (RRF có trọng số, Elasticsearch và Azure AI Search đều hỗ trợ).
+# Vector là chính, từ khóa là phụ: full-text của PostgreSQL tách tiếng Việt theo âm tiết ("ứng dụng" -> "ứng", "dụng"),
+# nên hay khớp nhầm. Đo trên evaluation/ (e5-small): chỉ vector MRR 0.976, RRF 1:1 còn 0.945, RRF 3:1 là 0.964.
+# Từ khóa vẫn giúp bắt đúng tên riêng và tìm ra ngay sự kiện vừa tạo khi vector chưa kịp mã hóa.
+SEARCH_VECTOR_WEIGHT = 3.0
+SEARCH_KEYWORD_WEIGHT = 1.0
+SEARCH_CACHE_SIZE = 256       # nhớ vector của bấy nhiêu câu tìm kiếm gần đây (tìm lại thì không phải mã hóa lại)
 
 # Sự kiện hot = số vé đã bán / số ngày đã mở bán (ít nhất HOT_MIN_DAYS ngày, tránh chia cho số quá nhỏ)
 HOT_MIN_DAYS = 1.0
@@ -104,5 +137,6 @@ def make_folders():
         os.makedirs(pending_part_folder, exist_ok=True)
         os.makedirs(done_part_folder, exist_ok=True)
 
-    # hàm thư viện os: tạo thư mục score, đã có rồi thì bỏ qua
+    # hàm thư viện os: tạo thư mục score và vectors, đã có rồi thì bỏ qua
     os.makedirs(SCORE_FOLDER, exist_ok=True)
+    os.makedirs(VECTOR_FOLDER, exist_ok=True)

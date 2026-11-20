@@ -1,4 +1,5 @@
-# Các câu truy vấn PostgreSQL. File này CHỈ ĐỌC dữ liệu sự kiện và vé, không ghi log user vào DB.
+# Các câu truy vấn PostgreSQL. Đọc sự kiện và vé; chỉ GHI 1 việc nhẹ: đánh dấu đã tạo vector trong event_ai_sync_logs.
+# Log user KHÔNG bao giờ ghi vào DB (đi qua hàng đợi RAM và file, xem log_queue.py, worker.py).
 
 # thư viện: psycopg2 - kết nối PostgreSQL
 import psycopg2
@@ -71,62 +72,120 @@ def get_not_ended_events_by_ids(event_id_list):
     return ordered_event_list
 
 
-def get_base_events(event_id_list):
-    # Lấy thể loại, nhà tổ chức, thành phố, tên của các sự kiện gốc (kể cả đã kết thúc) để tìm sự kiện liên quan
+EVENT_TEXT_SQL = """
+    SELECT
+        e.id,
+        e.name,
+        e.description,
+        c.name AS category_name,
+        v.city,
+        v.address,
+        COALESCE(u.full_name, u.email) AS organizer_name,
+        STRING_AGG(eg.name || COALESCE(' (' || eg.role || ')', ''), ', ') AS guests
+    FROM events e
+    JOIN categories c ON c.id = e.categories_id
+    JOIN venues v ON v.id = e.venues_id
+    JOIN users u ON u.id = e.organizer_id
+    LEFT JOIN event_guests eg ON eg.events_id = e.id
+"""
+
+
+def get_event_texts(event_id_list):
+    # Lấy thông tin để mã hóa thành vector (tên, mô tả, thể loại, thành phố, nhà tổ chức, khách mời).
+    # event_id_list = None thì lấy tất cả sự kiện (dùng khi tạo lại toàn bộ vector)
+    if event_id_list is None:
+        sql = EVENT_TEXT_SQL + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
+        return run_query(sql, {})
     if len(event_id_list) == 0:
         return []
-
-    sql = """
-    SELECT e.id, e.name, e.categories_id, e.organizer_id, v.city
-    FROM events e
-    JOIN venues v ON v.id = e.venues_id
-    WHERE e.id = ANY(%(event_id_list)s)
-    """
+    sql = (EVENT_TEXT_SQL + " WHERE e.id = ANY(%(event_id_list)s)"
+           + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id")
     return run_query(sql, {"event_id_list": event_id_list})
 
 
-def find_related_events_in_db(base_event, search_words, score_dict, limit):
-    # Tìm các sự kiện CHƯA KẾT THÚC giống 1 sự kiện gốc:
-    # cùng thể loại / cùng nhà tổ chức / tên hoặc mô tả có chữ giống (PostgreSQL tự tìm chữ)
-    # Trả về list dòng gồm id và related_score (điểm giống nhau)
+def get_pending_event_changes(limit):
+    # Lấy các sự kiện vừa được admin/nhà tổ chức thêm hoặc sửa (trigger của backend ghi vào event_ai_sync_logs).
+    # Mỗi sự kiện chỉ có 1 dòng: sửa nhiều lần liên tiếp thì trigger tự gộp lại, nên không mã hóa thừa
     sql = """
-    SELECT
-        e.id,
-        (CASE WHEN e.categories_id = %(category_id)s THEN %(category_score)s ELSE 0 END)
-        + (CASE WHEN e.organizer_id = %(organizer_id)s THEN %(organizer_score)s ELSE 0 END)
-        + (CASE WHEN LOWER(v.city) = LOWER(%(city)s) THEN %(city_score)s ELSE 0 END)
-        + %(word_score)s * ts_rank(
-            to_tsvector('simple', e.name || ' ' || COALESCE(e.description, '')),
-            websearch_to_tsquery('simple', %(search_words)s)
-        ) AS related_score
-    FROM events e
-    JOIN venues v ON v.id = e.venues_id
-    WHERE e.status = ANY(%(status_list)s)
-      AND e.end_time > """ + NOW_UTC + """
-      AND e.id <> %(base_id)s
-      AND (
-            e.categories_id = %(category_id)s
-         OR e.organizer_id = %(organizer_id)s
-         OR to_tsvector('simple', e.name || ' ' || COALESCE(e.description, ''))
-            @@ websearch_to_tsquery('simple', %(search_words)s)
-      )
-    ORDER BY related_score DESC
+    SELECT event_id, updated_at
+    FROM event_ai_sync_logs
+    WHERE status = 'PENDING'
+    ORDER BY updated_at
     LIMIT %(limit)s
     """
-    params = {
-        "base_id": base_event["id"],
-        "category_id": base_event["categories_id"],
-        "organizer_id": base_event["organizer_id"],
-        "city": base_event["city"],
-        "search_words": search_words,
-        "category_score": score_dict["category"],
-        "organizer_score": score_dict["organizer"],
-        "city_score": score_dict["city"],
-        "word_score": score_dict["word"],
-        "status_list": ACTIVE_EVENT_STATUS_LIST,
-        "limit": limit,
-    }
+    return run_query(sql, {"limit": limit})
+
+
+def mark_event_changes_done(change_list):
+    # Đánh dấu đã tạo vector xong. Chỉ đánh dấu nếu updated_at chưa đổi: nếu sự kiện bị sửa thêm lần nữa
+    # trong lúc đang mã hóa thì dòng đó vẫn là PENDING, lần sau sẽ mã hóa lại (không bỏ sót lần sửa nào)
+    if len(change_list) == 0:
+        return
+    sql = """
+    UPDATE event_ai_sync_logs
+    SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP
+    WHERE event_id = %s AND updated_at = %s
+    """
+    # hàm thư viện psycopg2: mở kết nối tới DB
+    connection = psycopg2.connect(**DB_CONFIG)
+    try:
+        with connection.cursor() as cursor:
+            for change in change_list:
+                # hàm thư viện psycopg2: chạy câu UPDATE cho từng sự kiện
+                cursor.execute(sql, (change["event_id"], change["updated_at"]))
+        # hàm thư viện psycopg2: lưu tất cả trong 1 lần
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def search_events_by_keyword(query_text, limit, only_not_ended):
+    # Tìm sự kiện có chữ khớp với câu tìm kiếm (full-text search của PostgreSQL), điểm khớp cao đứng trước.
+    # Giống BM25 của Elasticsearch: sự kiện chỉ cần khớp ÍT NHẤT 1 từ, khớp càng nhiều từ thì điểm càng cao
+    # (nếu bắt khớp đủ mọi từ thì câu hỏi tự nhiên như "cuối tuần muốn nghe nhạc nhẹ" gần như không ra kết quả)
+    word_list = []
+    for raw_word in query_text.lower().split():
+        clean_word = ""
+        for character in raw_word:
+            if character.isalnum():
+                clean_word = clean_word + character
+        if clean_word != "" and clean_word not in word_list:
+            word_list.append(clean_word)
+    if len(word_list) == 0:
+        return []
+    # websearch_to_tsquery hiểu chữ "or" giữa các từ: "đêm or nhạc or rock"
+    query_text = " or ".join(word_list)
+
+    sql = """
+    SELECT e.id,
+           ts_rank(
+               to_tsvector('simple', e.name || ' ' || COALESCE(e.description, '') || ' ' || c.name || ' ' || v.city),
+               websearch_to_tsquery('simple', %(query_text)s)
+           ) AS keyword_score
+    FROM events e
+    JOIN categories c ON c.id = e.categories_id
+    JOIN venues v ON v.id = e.venues_id
+    WHERE to_tsvector('simple', e.name || ' ' || COALESCE(e.description, '') || ' ' || c.name || ' ' || v.city)
+          @@ websearch_to_tsquery('simple', %(query_text)s)
+    """
+    if only_not_ended == True:
+        sql = sql + " AND e.status = ANY(%(status_list)s) AND e.end_time > " + NOW_UTC
+    sql = sql + " ORDER BY keyword_score DESC, e.id LIMIT %(limit)s"
+    params = {"query_text": query_text, "status_list": ACTIVE_EVENT_STATUS_LIST, "limit": limit}
     return run_query(sql, params)
+
+
+def get_not_ended_event_ids(event_id_list):
+    # Trong danh sách event_id, lấy ra các sự kiện CHƯA KẾT THÚC
+    if len(event_id_list) == 0:
+        return []
+    sql = ("SELECT id FROM events WHERE id = ANY(%(event_id_list)s) AND status = ANY(%(status_list)s) AND end_time > "
+           + NOW_UTC)
+    row_list = run_query(sql, {"event_id_list": event_id_list, "status_list": ACTIVE_EVENT_STATUS_LIST})
+    id_list = []
+    for row in row_list:
+        id_list.append(row["id"])
+    return id_list
 
 
 def find_hot_events_in_db(skip_event_id_list, min_days, limit):

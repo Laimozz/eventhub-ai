@@ -9,27 +9,35 @@ Mục đích: dùng **cùng 1 chuỗi request**, tăng dần số request mỗi 
 
 Hai server cách cũ chỉ để so sánh khi bảo vệ đồ án, không dùng trong dự án. Cách có pool dùng để trả lời câu hỏi "sao không dùng pool kết nối cho nhanh?".
 
-## Kết quả 2 lần chạy thử (máy 8 nhân, Windows, server + PostgreSQL + máy bắn tải chung 1 máy)
+## Kết quả chạy thử ở tải cao (máy 8 nhân, Windows, server + PostgreSQL + máy bắn tải chung 1 máy)
 
-**Lần 2 (đã tắt bớt Docker, máy rảnh hơn):**
+Mỗi mức 20 giây, timeout 2 giây, máy bắn tải mở tối đa 100 kết nối.
+
+**Giới hạn tối đa đo riêng** (gửi liên tục, giữ kết nối): cách cũ khoảng **20** req/s, cách cũ có pool khoảng **1350** req/s, cách mới khoảng **1980** req/s.
 
 | Mức tải | Cách cũ | Cách cũ có pool | Cách mới (stream) |
 |---|---|---|---|
-| 20 req/s | 81% thành công | 100%, p95 25 ms | 100%, p95 25 ms |
-| 50 req/s | 100%, p95 179 ms | 100%, p95 25 ms | 100%, p95 24 ms |
-| 100 req/s | **27%** | 100%, p95 22 ms | 100%, p95 18 ms |
-| 200 req/s | **7%** | 100%, p95 22 ms | 100%, p95 20 ms |
+| 50 req/s | 100%, p95 198 ms | 100%, p95 20 ms | 100%, p95 17 ms |
+| 200 req/s | **3.6%** (3855 timeout) | 100%, p95 17 ms | 100%, p95 14 ms |
+| 600 req/s | **0%** | 100%, p95 33 ms | 100%, p95 17 ms |
+| 1000 req/s | **0%** | 100%, p95 44 ms | 100%, p95 1689 ms (khựng 8 giây, xem dưới) |
+| 1500 req/s | **0%** | **87.7% (3698 timeout)**, p50 1137 ms, p95 2010 ms | **100%**, p50 32 ms, p95 432 ms |
 
-**Lần 1 (Docker/WSL đang chạy, máy quá tải):** cách cũ 45% thành công ở 20 req/s và 0% từ 100 req/s. Cách có pool bị 79 timeout ở 100 req/s. Cách stream thành công 100% ở mọi mức, nhưng p95 lên 845 ms ở 200 req/s.
+Kiểm tra dữ liệu cách mới: **67050/67050 log** được worker xử lý, **điểm của cả 500 user khớp đúng** với điểm tự tính lại, worker tính xong ngay khi ngừng bắn tải.
 
-Kiểm tra dữ liệu cách mới (cả 2 lần): 3750/3750 log được worker xử lý, **điểm của cả 500 user khớp đúng** với điểm tự tính lại.
+Thời gian trả lời p95 theo từng giây ở mức 1500 req/s:
+- Pool: 206, 318, 385, 437, 505, 839, ..., 1611, 1769, 1888, 2038, 2080 ms. **Tăng đều không dừng**, đây là dấu hiệu quá tải: request đến nhanh hơn khả năng xử lý, hàng đợi dài mãi rồi bị timeout.
+- Stream: lúc lên lúc xuống trong khoảng 23 đến 648 ms, **tự hồi phục**, không bị dồn hàng.
 
-Đọc kết quả cho đúng:
-- **Cách cũ (mỗi log mở 1 kết nối, đúng như code cũ) bị timeout nặng** ở cả 2 lần chạy. Đây là điều bài test chứng minh rõ nhất.
-- **Cách có pool và cách stream gần như HÒA nhau** về thời gian trả lời khi máy rảnh. Ở mức tải này, giới hạn chung của cả 2 là server Python (uvicorn), chưa phải DB. Vì vậy **không nên nói stream nhanh hơn pool** khi trình bày.
-- Điểm hơn thật của stream so với pool, mà bảng trên chưa đo:
-  1. **Không dùng kết nối DB nào cho log user.** Pool giữ 20 kết nối và ghi mọi dòng log vào DB, giành DB với việc đặt vé, thanh toán.
-  2. **Điểm đã được tính sẵn.** Với cách ghi DB, mỗi lần gợi ý phải đọc lại toàn bộ log của user từ bảng log (bảng phình to rất nhanh) rồi mới tính điểm.
+Luận điểm cho báo cáo:
+1. **Ghi log thẳng vào DB như code cũ (mỗi log 1 kết nối) chỉ chịu được khoảng 20 log/giây**, từ 200 log/giây gần như 100% bị timeout.
+2. **Dùng pool kết nối giúp nhiều**, nhưng vẫn chạm trần khoảng 1350 log/giây. Ở 1500 log/giây có 12.3% request bị timeout, và con số này sẽ tăng nếu tải kéo dài, vì hàng đợi không bao giờ giảm.
+3. **Cách stream chịu được 1500 log/giây với 100% thành công**, giới hạn đo được khoảng 1980 log/giây (cao hơn pool khoảng 47%). Lý do: hàm nhận log không phải chờ DB nên dùng được `async def`. Bên DB bắt buộc phải chờ COMMIT nên không làm vậy được.
+4. **Stream không dùng kết nối DB nào cho log user**, còn pool giữ 20 kết nối và ghi hơn 65 nghìn dòng vào DB chỉ trong vài phút test.
+
+Điều cần nói thật khi trình bày:
+- Ở 1000 req/s có 1 đoạn khoảng 8 giây cách stream bị khựng (p95 lên khoảng 1.7 giây) rồi tự hồi phục, không có request nào bị timeout. Lúc đó máy bắn tải cũng bị gửi trễ (client lag lên 356 ms), nên nhiều khả năng cả máy bị giật. Từ giờ bài test lưu thêm `resource_*.csv` (CPU theo thời gian) để kiểm tra nguyên nhân.
+- Dưới khoảng 1000 req/s, pool và stream gần như ngang nhau về thời gian trả lời. Khác biệt chỉ lộ ra khi tải vượt khả năng của pool.
 - Kết quả thay đổi theo máy và theo việc máy đang chạy gì khác. Nên chạy 2 đến 3 lần và trình bày lần tiêu biểu.
 
 ## Cách chạy

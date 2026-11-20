@@ -29,10 +29,11 @@ DB_PASSWORD = os.getenv("DB_PASSWORD", "123456")
 # ====== MỨC TẢI ======
 # Mỗi mức gửi đều đặn bấy nhiêu request mỗi giây, trong SECONDS_PER_LEVEL giây.
 # Request được gửi theo lịch cố định, KHÔNG chờ request trước trả lời (giống nhiều user thật bấm cùng lúc).
-# Các mức này chọn theo máy chạy thử (8 nhân, Windows): cách mới chịu được khoảng 300-400 request/giây
-# trên 1 process. Máy mạnh hơn thì tăng các số này lên.
-REQUEST_PER_SECOND_LEVEL_LIST = [20, 50, 100, 200]
-SECONDS_PER_LEVEL = 10
+# Các mức này chọn theo giới hạn đo được trên máy chạy thử (8 nhân, Windows, 1 process mỗi server):
+#   cách cũ khoảng 20 req/s, cách cũ có pool khoảng 1350 req/s, cách mới khoảng 1980 req/s.
+# Máy mạnh hơn thì tăng các số này lên.
+REQUEST_PER_SECOND_LEVEL_LIST = [50, 200, 600, 1000, 1500]
+SECONDS_PER_LEVEL = 20   # đủ lâu để thấy hàng đợi request dài dần khi server quá tải
 PAUSE_BETWEEN_LEVEL_SECONDS = 5   # nghỉ giữa 2 mức để server xử lý nốt request còn dở
 WARM_UP_REQUEST_COUNT = 50        # gửi trước vài request cho server "nóng máy", không tính vào kết quả
 

@@ -383,6 +383,17 @@ def save_raw_csv(mode_name, mode_output, output_folder):
                                  round(result["client_lag_seconds"] * 1000, 2), result["status"], result["user_id"], result["view_seconds"]])
 
 
+def save_sample_csv(mode_name, mode_output, output_folder):
+    # Ghi số đo tài nguyên theo thời gian ra CSV (để tìm nguyên nhân khi có lúc server bị giật)
+    file_path = os.path.join(output_folder, "resource_" + mode_name + ".csv")
+    with open(file_path, "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(["seconds", "server_cpu_percent", "server_ram_mb", "machine_cpu_percent", "db_connection_count"])
+        for sample in mode_output["samples"]:
+            writer.writerow([round(sample["time"], 2), sample["server_cpu_percent"], round(sample["server_ram_mb"], 1),
+                             sample["machine_cpu_percent"], sample["db_connection_count"]])
+
+
 def main():
     # --- Bước 1: tạo thư mục kết quả và dữ liệu test ---
     # hàm thư viện datetime: lấy thời gian hiện tại để đặt tên thư mục
@@ -408,6 +419,7 @@ def main():
     ]
     for mode in mode_list:
         save_raw_csv(mode["key"], mode["output"], output_folder)
+        save_sample_csv(mode["key"], mode["output"], output_folder)
 
     setting = {
         "request_per_second_levels": REQUEST_PER_SECOND_LEVEL_LIST,

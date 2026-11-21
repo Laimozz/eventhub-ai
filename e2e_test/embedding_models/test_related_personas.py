@@ -28,14 +28,10 @@ if os.path.exists(RUN_DATA_FOLDER):
 os.environ["LOG_DATA_FOLDER"] = RUN_DATA_FOLDER
 sys.path.insert(0, os.path.join(PROJECT_FOLDER, "ai_service"))
 
-# từ file: ai_service/config.py - tạo thư mục dữ liệu, tên 2 model
-from config import make_folders, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
-# từ file: ai_service/db.py - lấy nội dung tất cả sự kiện (chỉ đọc)
-from db import get_event_texts
-# từ file: ai_service/embedding.py - mã hóa chữ bằng 1 model, ghép thông tin sự kiện thành chữ
-from embedding import encode_texts, make_event_text
-# từ file: ai_service/vector_store.py - đưa vector vào kho trên RAM
-from vector_store import upsert_vectors
+# từ file: ai_service/config.py - tạo thư mục dữ liệu, tên model gợi ý liên quan
+from config import make_folders, RELATED_MODEL_NAME
+# từ file: ai_service/event_vector_sync.py - tạo vector cho tất cả sự kiện (không đụng hộp thư trong DB)
+from event_vector_sync import create_all_event_vectors
 # từ file: ai_service/score.py - áp dụng log vào điểm, xóa điểm quá nhỏ, ghi file điểm
 from score import update_user_with_logs, remove_small_scores, write_user_file
 # từ file: ai_service/recommend.py - gợi ý liên quan
@@ -98,22 +94,10 @@ def count_best_possible(info_by_id, good_category_list, log_list):
     return count
 
 
-def build_vectors():
-    # Mã hóa tất cả sự kiện bằng 2 model, đưa vào kho vector trên RAM.
-    # Không dùng event_vector_sync vì nó đánh dấu PROCESSED trong event_ai_sync_logs của DB thật
-    event_row_list = get_event_texts(None)
-    text_list = []
-    id_list = []
-    for event_row in event_row_list:
-        text_list.append(make_event_text(event_row))
-        id_list.append(event_row["id"])
-    upsert_vectors(id_list, encode_texts(SEARCH_MODEL_NAME, text_list), encode_texts(RELATED_MODEL_NAME, text_list))
-
-
 def main():
     make_folders()
     print("Model gợi ý liên quan:", RELATED_MODEL_NAME)
-    build_vectors()
+    create_all_event_vectors()
     info_by_id = get_event_info()
 
     total_hit = 0

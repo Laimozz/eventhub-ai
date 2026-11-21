@@ -1,14 +1,13 @@
-# Kho vector sự kiện: nằm trên RAM (ma trận numpy), lưu thêm ra file .npz để khởi động lại không phải mã hóa lại.
-# Vài nghìn sự kiện x 768 chiều chỉ khoảng 10-20MB, so với tất cả bằng 1 phép nhân ma trận mất dưới 1ms,
-# nên không cần cơ sở dữ liệu vector riêng (ChromaDB, pgvector chỉ đáng dùng khi có hàng triệu vector).
+# Kho vector sự kiện (tầng lưu trữ, giống tầng SQL nhưng cho vector): nằm trên RAM, lưu thêm ra file .npz
+# để khởi động lại không phải tạo lại. Vài nghìn sự kiện x 384 chiều chỉ vài MB, tìm gần nhất bằng 1 phép nhân ma trận
+# mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng (ChromaDB, pgvector chỉ đáng dùng khi có hàng triệu vector).
 #
-# Có 3 ma trận (cùng thứ tự hàng = cùng id_list):
-#   - search           : vector của model tìm kiếm (SEARCH_MODEL_NAME), dùng cho /search
-#   - related_raw      : vector gốc của model gợi ý liên quan (RELATED_MODEL_NAME)
-#   - related_centered : related_raw trừ đi vector trung bình của tất cả sự kiện rồi chuẩn hóa lại (mean-centering).
-#     Có ích với model họ e5: các sự kiện viết theo cùng 1 khuôn nên vector nào cũng có 1 phần chung rất lớn,
-#     cosine giữa mọi cặp đều sát nhau; trừ phần chung đi thì chỉ còn phần khác biệt về nội dung
-#     (ý tưởng "All-but-the-Top", Mu & Viswanath, ICLR 2018). RELATED_MEAN_CENTERING chọn dùng ma trận nào.
+# Có 2 "không gian vector", mỗi không gian là 1 dict event_id -> vector:
+#   - "search"  : vector của model tìm kiếm (SEARCH_MODEL_NAME), so câu tìm kiếm với sự kiện
+#   - "related" : vector của model gợi ý liên quan (RELATED_MODEL_NAME), so sự kiện với sự kiện
+#
+# Các hàm: set_event_vector, remove_event_vector, get_event_vector, find_nearest_events, count_vectors,
+#          load_store, save_store
 
 # thư viện: numpy - ma trận vector, nhân ma trận
 import numpy
@@ -16,44 +15,74 @@ import numpy
 import threading
 # thư viện chuẩn Python: os - kiểm tra file, đổi tên file
 import os
-# từ file: config.py - đường dẫn file vector, tên 2 model, có trừ trung bình cho gợi ý liên quan không
-from config import VECTOR_FILE, SEARCH_MODEL_NAME, RELATED_MODEL_NAME, RELATED_MEAN_CENTERING
+# từ file: config.py - đường dẫn file vector, tên 2 model
+from config import VECTOR_FILE, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
 
 # Vector chỉ dùng lại được nếu tạo bằng đúng 2 model và đúng cách ghép chữ, nên lưu vào file để kiểm tra.
 # EVENT_TEXT_VERSION: tăng lên mỗi khi đổi cách ghép chữ (embedding.make_event_text) hoặc tiền tố (embedding.get_prefix)
-EVENT_TEXT_VERSION = "3"
+EVENT_TEXT_VERSION = "4"
 VECTOR_VERSION = SEARCH_MODEL_NAME + "|" + RELATED_MODEL_NAME + "|" + EVENT_TEXT_VERSION
+SPACE_NAME_LIST = ["search", "related"]
 
-store = {"id_list": [], "search": None, "related_raw": None, "related_centered": None, "row_by_id": {}}
-RELATED_MATRIX_NAME = "related_raw"
-if RELATED_MEAN_CENTERING == True:
-    RELATED_MATRIX_NAME = "related_centered"
+# vector_by_id: event_id -> vector của từng không gian
+store = {"search": {}, "related": {}}
+# Ma trận ghép từ các vector để tìm cho nhanh. Kho thay đổi thì ma trận cũ bị bỏ (None), lần tìm sau ghép lại
+matrix_cache = {"search": None, "related": None}
 # hàm thư viện threading: tạo khóa
 store_lock = threading.Lock()
 
 
-def rebuild_row_index():
-    # Tạo lại bảng tra: event_id -> số thứ tự hàng trong ma trận (gọi khi đang giữ khóa)
-    row_by_id = {}
-    for row_number in range(len(store["id_list"])):
-        row_by_id[store["id_list"][row_number]] = row_number
-    store["row_by_id"] = row_by_id
+def set_event_vector(space_name, event_id, vector):
+    # Thêm vector cho sự kiện mới, hoặc thay vector của sự kiện vừa sửa
+    with store_lock:
+        store[space_name][event_id] = vector
+        matrix_cache[space_name] = None
 
 
-def rebuild_centered():
-    # Tính lại ma trận đã trừ trung bình (gọi khi đang giữ khóa, mỗi lần kho vector thay đổi).
-    # Vector trung bình phụ thuộc vào tất cả sự kiện, nên thêm/sửa/xóa 1 sự kiện cũng phải tính lại cả ma trận
-    # (vài nghìn sự kiện chỉ mất vài ms)
-    if store["related_raw"] is None or len(store["id_list"]) == 0:
-        store["related_centered"] = None
-        return
-    # hàm thư viện numpy: trung bình theo từng cột = vector trung bình của mọi sự kiện
-    mean_vector = store["related_raw"].mean(axis=0)
-    centered = store["related_raw"] - mean_vector
-    # hàm thư viện numpy: độ dài của từng hàng, để chuẩn hóa lại về độ dài 1
-    length_array = numpy.linalg.norm(centered, axis=1, keepdims=True)
-    length_array[length_array == 0] = 1.0
-    store["related_centered"] = centered / length_array
+def remove_event_vector(event_id):
+    # Xóa vector của 1 sự kiện ở cả 2 không gian (sự kiện đã bị xóa khỏi DB)
+    with store_lock:
+        for space_name in SPACE_NAME_LIST:
+            if event_id in store[space_name]:
+                del store[space_name][event_id]
+                matrix_cache[space_name] = None
+
+
+def get_event_vector(space_name, event_id):
+    # Lấy vector của 1 sự kiện, chưa có thì None
+    with store_lock:
+        return store[space_name].get(event_id)
+
+
+def find_nearest_events(space_name, vector, top_n):
+    # Tìm top_n sự kiện có vector gần vector cho trước nhất. Trả về [[độ giống cosine, event_id], ...], gần nhất trước
+    with store_lock:
+        if len(store[space_name]) == 0:
+            return []
+        if matrix_cache[space_name] is None:
+            id_list = list(store[space_name].keys())
+            row_list = []
+            for event_id in id_list:
+                row_list.append(store[space_name][event_id])
+            # hàm thư viện numpy: ghép các vector thành 1 ma trận (mỗi hàng là 1 sự kiện)
+            matrix_cache[space_name] = [id_list, numpy.array(row_list, dtype=numpy.float32)]
+        id_list = matrix_cache[space_name][0]
+        matrix = matrix_cache[space_name][1]
+
+    # hàm thư viện numpy: nhân ma trận (vector đã chuẩn hóa độ dài 1 nên kết quả chính là độ giống cosine)
+    similarity_array = matrix @ vector
+    # hàm thư viện numpy: lấy vị trí các phần tử xếp từ lớn tới nhỏ
+    order = numpy.argsort(-similarity_array)
+    result_list = []
+    for position in order[:top_n]:
+        result_list.append([float(similarity_array[position]), id_list[position]])
+    return result_list
+
+
+def count_vectors():
+    # Số sự kiện đang có vector
+    with store_lock:
+        return len(store["search"])
 
 
 def load_store():
@@ -67,129 +96,30 @@ def load_store():
         print("File vector được tạo bằng model hoặc cách ghép chữ khác, sẽ tạo lại toàn bộ vector")
         return False
 
-    with store_lock:
-        store["id_list"] = data["id_list"].tolist()
-        store["search"] = data["search"]
-        store["related_raw"] = data["related_raw"]
-        rebuild_row_index()
-        rebuild_centered()
+    id_list = data["id_list"].tolist()
+    for space_name in SPACE_NAME_LIST:
+        matrix = data[space_name]
+        for row_number in range(len(id_list)):
+            set_event_vector(space_name, id_list[row_number], matrix[row_number])
     return True
 
 
 def save_store():
     # Ghi kho vector ra file (ghi file tạm rồi đổi tên, không bao giờ để lại file ghi dở)
     with store_lock:
-        if store["search"] is None:
+        id_list = list(store["search"].keys())
+        if len(id_list) == 0:
             return
-        id_array = numpy.array(store["id_list"], dtype=numpy.int64)
-        search_matrix = store["search"]
-        related_matrix = store["related_raw"]
+        matrix_by_space = {}
+        for space_name in SPACE_NAME_LIST:
+            row_list = []
+            for event_id in id_list:
+                row_list.append(store[space_name][event_id])
+            matrix_by_space[space_name] = numpy.array(row_list, dtype=numpy.float32)
 
     temp_path = VECTOR_FILE + ".tmp.npz"
     # hàm thư viện numpy: ghi nhiều mảng vào 1 file .npz
-    numpy.savez(temp_path, id_list=id_array, search=search_matrix, related_raw=related_matrix,
-                model_name=numpy.array(VECTOR_VERSION))
+    numpy.savez(temp_path, id_list=numpy.array(id_list, dtype=numpy.int64), search=matrix_by_space["search"],
+                related=matrix_by_space["related"], model_name=numpy.array(VECTOR_VERSION))
     # hàm thư viện os: thay file cũ bằng file mới trong 1 bước
     os.replace(temp_path, VECTOR_FILE)
-
-
-def upsert_vectors(event_id_list, search_matrix, related_matrix):
-    # Thêm vector (của cả 2 model) cho sự kiện mới, hoặc thay vector của sự kiện vừa sửa
-    with store_lock:
-        if store["search"] is None:
-            store["id_list"] = list(event_id_list)
-            store["search"] = search_matrix.astype(numpy.float32)
-            store["related_raw"] = related_matrix.astype(numpy.float32)
-            rebuild_row_index()
-            rebuild_centered()
-            return
-
-        # --- Giai đoạn 1: chia ra sự kiện đã có vector (thay) và sự kiện mới (thêm) ---
-        new_id_list = []
-        new_search_row_list = []
-        new_related_row_list = []
-        for index in range(len(event_id_list)):
-            event_id = event_id_list[index]
-            if event_id in store["row_by_id"]:
-                row_number = store["row_by_id"][event_id]
-                store["search"][row_number] = search_matrix[index]
-                store["related_raw"][row_number] = related_matrix[index]
-            else:
-                new_id_list.append(event_id)
-                new_search_row_list.append(search_matrix[index])
-                new_related_row_list.append(related_matrix[index])
-
-        # --- Giai đoạn 2: nối các vector mới vào cuối 2 ma trận ---
-        if len(new_id_list) > 0:
-            # hàm thư viện numpy: nối thêm hàng vào ma trận
-            store["search"] = numpy.vstack([store["search"], numpy.array(new_search_row_list, dtype=numpy.float32)])
-            store["related_raw"] = numpy.vstack([store["related_raw"],
-                                                 numpy.array(new_related_row_list, dtype=numpy.float32)])
-            store["id_list"] = store["id_list"] + new_id_list
-            rebuild_row_index()
-        rebuild_centered()
-
-
-def remove_vectors(event_id_list):
-    # Xóa vector của các sự kiện không còn trong DB
-    with store_lock:
-        keep_row_list = []
-        keep_id_list = []
-        for row_number in range(len(store["id_list"])):
-            if store["id_list"][row_number] not in event_id_list:
-                keep_row_list.append(row_number)
-                keep_id_list.append(store["id_list"][row_number])
-        if store["search"] is not None:
-            store["search"] = store["search"][keep_row_list]
-            store["related_raw"] = store["related_raw"][keep_row_list]
-        store["id_list"] = keep_id_list
-        rebuild_row_index()
-        rebuild_centered()
-
-
-def get_row(matrix_name, event_id):
-    # Lấy vector của 1 sự kiện trong 1 ma trận ("search", "related_raw", "related_centered"), chưa có thì None
-    with store_lock:
-        if event_id not in store["row_by_id"] or store[matrix_name] is None:
-            return None
-        return store[matrix_name][store["row_by_id"][event_id]].copy()
-
-
-def get_related_vector(event_id):
-    # Lấy vector dùng cho gợi ý liên quan của 1 sự kiện (model RELATED_MODEL_NAME), chưa có thì None
-    return get_row(RELATED_MATRIX_NAME, event_id)
-
-
-def find_similar(query_vector, top_n):
-    # TÌM KIẾM: so vector câu tìm kiếm với vector (model tìm kiếm) của mọi sự kiện.
-    # Trả về [[độ giống cosine, event_id], ...] giống nhất đứng trước
-    return find_in_matrix("search", query_vector, top_n)
-
-
-def find_similar_events(related_vector, top_n):
-    # GỢI Ý LIÊN QUAN: so vector (model gợi ý liên quan) của 1 sự kiện với của mọi sự kiện.
-    # Trả về [[độ giống cosine, event_id], ...] giống nhất đứng trước
-    return find_in_matrix(RELATED_MATRIX_NAME, related_vector, top_n)
-
-
-def find_in_matrix(matrix_name, vector, top_n):
-    # So 1 vector với 1 ma trận ("search", "related_raw", "related_centered"), lấy top_n sự kiện giống nhất
-    with store_lock:
-        if store[matrix_name] is None:
-            return []
-        # hàm thư viện numpy: nhân ma trận (vector đã chuẩn hóa nên kết quả chính là độ giống cosine)
-        similarity_array = store[matrix_name] @ vector
-        id_list = store["id_list"]
-
-    # hàm thư viện numpy: lấy vị trí các phần tử xếp từ lớn tới nhỏ
-    order = numpy.argsort(-similarity_array)
-    result_list = []
-    for position in order[:top_n]:
-        result_list.append([float(similarity_array[position]), id_list[position]])
-    return result_list
-
-
-def count_vectors():
-    # Số sự kiện đang có vector
-    with store_lock:
-        return len(store["id_list"])

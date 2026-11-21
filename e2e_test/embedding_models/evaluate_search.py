@@ -25,17 +25,21 @@ EVALUATION_FOLDER = os.path.dirname(os.path.abspath(__file__))
 # Thư mục này nằm ở e2e_test/embedding_models, nên thư mục ai_service ở trên 2 cấp
 PROJECT_FOLDER = os.path.dirname(os.path.dirname(EVALUATION_FOLDER))
 sys.path.insert(0, os.path.join(PROJECT_FOLDER, "ai_service"))
+# File vector của bài test ghi vào thư mục run_data riêng, không đụng log_data thật (phải đặt TRƯỚC khi import config)
+os.environ["LOG_DATA_FOLDER"] = os.path.join(EVALUATION_FOLDER, "run_data")
 
-# từ file: ai_service/config.py - tên 2 model đang dùng, trọng số RRF đang dùng, có trừ trung bình không
-from config import SEARCH_MODEL_NAME, RELATED_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT, RELATED_MEAN_CENTERING
-# từ file: ai_service/db.py - lấy nội dung tất cả sự kiện, chạy câu SQL
-from db import get_event_texts, run_query
-# từ file: ai_service/embedding.py - mã hóa chữ bằng 1 model, ghép thông tin sự kiện thành chữ
-from embedding import encode_texts, make_event_text
-# từ file: ai_service/vector_store.py - đưa vector vào kho, lấy vector trong 1 ma trận, so vector với 1 ma trận
-from vector_store import upsert_vectors, get_row, find_in_matrix
-# từ file: ai_service/recommend.py - xếp hạng theo vector, theo từ khóa, gộp RRF
-from recommend import rank_by_vector, rank_by_keyword, merge_by_rrf
+# thư viện: numpy - ma trận vector (dùng để thử trừ vector trung bình)
+import numpy
+# từ file: ai_service/config.py - tạo thư mục dữ liệu, tên 2 model đang dùng, trọng số RRF đang dùng
+from config import make_folders, SEARCH_MODEL_NAME, RELATED_MODEL_NAME, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT
+# từ file: ai_service/db.py - lấy nội dung tất cả sự kiện (chỉ đọc)
+from db import get_all_event_texts
+# từ file: ai_service/event_vector_sync.py - tạo vector cho tất cả sự kiện (không đụng hộp thư trong DB)
+from event_vector_sync import create_all_event_vectors
+# từ file: ai_service/vector_store.py - lấy vector của 1 sự kiện
+from vector_store import get_event_vector
+# từ file: ai_service/recommend.py - xếp hạng theo vector, theo từ khóa, gộp bằng RRF
+from recommend import get_event_ids_by_vector, get_event_ids_by_keyword, merge_by_rrf
 
 TOP_N = 10
 
@@ -70,20 +74,12 @@ def get_ndcg_at(ranked_id_list, relevant_id_list, cut):
 
 
 def build_vectors():
-    # Mã hóa tất cả sự kiện bằng model đang chọn, đưa vào kho vector trên RAM. Trả về list sự kiện
-    event_row_list = get_event_texts(None)
-    text_list = []
-    id_list = []
-    for event_row in event_row_list:
-        text_list.append(make_event_text(event_row))
-        id_list.append(event_row["id"])
-
+    # Tạo vector cho tất cả sự kiện bằng 2 model đang chọn (đúng hàm của dịch vụ). Trả về list sự kiện
     start_time = time.time()
-    search_matrix = encode_texts(SEARCH_MODEL_NAME, text_list)
-    related_matrix = encode_texts(RELATED_MODEL_NAME, text_list)
-    upsert_vectors(id_list, search_matrix, related_matrix)
-    print("Mã hóa", len(id_list), "sự kiện mất", round(time.time() - start_time, 1), "giây")
-    return event_row_list
+    make_folders()
+    create_all_event_vectors()
+    print("Tạo vector mất", round(time.time() - start_time, 1), "giây")
+    return get_all_event_texts()
 
 
 def evaluate_search(query_list):
@@ -98,9 +94,9 @@ def evaluate_search(query_list):
     query_time_list = []
     for query_item in query_list:
         start_time = time.time()
-        vector_id_list = rank_by_vector(query_item["query"], 50)
+        vector_id_list = get_event_ids_by_vector(query_item["query"], 50)
         query_time_list.append(time.time() - start_time)
-        keyword_id_list = rank_by_keyword(query_item["query"], 50, False)
+        keyword_id_list = get_event_ids_by_keyword(query_item["query"], 50, False)
         equal_id_list = []
         for pair in merge_by_rrf([vector_id_list, keyword_id_list], [1.0, 1.0]):
             equal_id_list.append(pair[1])
@@ -132,27 +128,35 @@ def evaluate_search(query_list):
 
 
 def evaluate_related(event_row_list, use_centered):
-    # Với mỗi sự kiện: 5 sự kiện giống nhất theo vector có bao nhiêu % cùng thể loại (thể loại chỉ dùng để chấm).
-    # use_centered = True: dùng vector đã trừ trung bình của model gợi ý liên quan, False: dùng vector gốc
-    category_by_id = {}
+    # Với mỗi sự kiện: 5 sự kiện giống nhất theo vector "related" có bao nhiêu % cùng thể loại (thể loại chỉ dùng để chấm).
+    # use_centered = True: thử trừ vector trung bình của mọi sự kiện rồi chuẩn hóa lại (mean-centering) trước khi so.
+    # Dịch vụ không dùng cách này (với MiniLM nó làm kết quả kém đi), chỉ đo ở đây để so sánh
+    id_list = []
+    row_list = []
     for event_row in event_row_list:
-        category_by_id[event_row["id"]] = event_row["category_name"]
+        id_list.append(event_row["id"])
+        row_list.append(get_event_vector("related", event_row["id"]))
+    # hàm thư viện numpy: ghép các vector thành ma trận
+    matrix = numpy.array(row_list)
+    if use_centered == True:
+        # hàm thư viện numpy: trừ vector trung bình, rồi chia cho độ dài của từng hàng để độ dài về 1
+        matrix = matrix - matrix.mean(axis=0)
+        matrix = matrix / numpy.linalg.norm(matrix, axis=1, keepdims=True)
+    # hàm thư viện numpy: độ giống cosine của mọi cặp sự kiện
+    similarity_matrix = matrix @ matrix.T
 
     total_precision = 0.0
-    for event_row in event_row_list:
+    for row_number in range(len(id_list)):
         same_category_count = 0
         checked_count = 0
-        matrix_name = "related_raw"
-        if use_centered == True:
-            matrix_name = "related_centered"
-        similar_pair_list = find_in_matrix(matrix_name, get_row(matrix_name, event_row["id"]), 6)
-        for similar_pair in similar_pair_list:
-            if similar_pair[1] != event_row["id"] and checked_count < 5:
+        # hàm thư viện numpy: vị trí các sự kiện xếp từ giống nhất tới ít giống nhất
+        for position in numpy.argsort(-similarity_matrix[row_number]):
+            if position != row_number and checked_count < 5:
                 checked_count = checked_count + 1
-                if category_by_id[similar_pair[1]] == event_row["category_name"]:
+                if event_row_list[position]["category_name"] == event_row_list[row_number]["category_name"]:
                     same_category_count = same_category_count + 1
         total_precision = total_precision + same_category_count / 5
-    return total_precision / len(event_row_list)
+    return total_precision / len(id_list)
 
 
 def main():
@@ -178,12 +182,8 @@ def main():
         line_list.append("| " + method_name + " | " + str(round(result["recall5"], 3)) + " | "
                          + str(round(result["mrr10"], 3)) + " | " + str(round(result["ndcg10"], 3)) + " |")
     line_list.append("")
-    raw_note = ""
-    centered_note = ""
-    if RELATED_MEAN_CENTERING == True:
-        centered_note = " (đang dùng)"
-    else:
-        raw_note = " (đang dùng)"
+    raw_note = " (đang dùng)"
+    centered_note = " (chỉ để so sánh)"
     line_list.append("Gợi ý liên quan (Precision@5 theo thể loại: trong 5 sự kiện giống nhất có bao nhiêu % cùng thể loại):")
     line_list.append("- vector gốc" + raw_note + ": " + str(round(related_precision_raw * 100, 1)) + "%")
     line_list.append("- vector đã trừ trung bình" + centered_note + ": " + str(round(related_precision * 100, 1)) + "%")

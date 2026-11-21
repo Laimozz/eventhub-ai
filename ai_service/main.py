@@ -19,13 +19,9 @@ from config import make_folders, DEFAULT_TOP_K, ALLOWED_ACTION_LIST, EMBEDDING_E
 # từ file: log_queue.py - log_queue (hàng đợi RAM), stop_event (cờ dừng), writer_loop (việc của thread ghi file)
 from log_queue import log_queue, stop_event, writer_loop
 # từ file: recommend.py - 3 phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm bằng chữ
-from recommend import get_interested_events, get_related_events, get_hot_events, get_similar_events, search_events
-# từ file: event_vector_sync.py - thread giữ vector sự kiện khớp với DB (theo log sửa sự kiện của admin/nhà tổ chức)
-from event_vector_sync import event_vector_loop
-# từ file: vector_store.py - đếm số sự kiện đã có vector
-from vector_store import count_vectors
-# từ file: db.py - lấy thông tin hiển thị của sự kiện, đếm số sự kiện đang chờ tạo vector
-from db import get_not_ended_events_by_ids, run_query
+from recommend import get_interested_events, get_related_events, get_hot_events, get_similar_events, get_events_by_text
+# từ file: event_vector_sync.py - thread đọc hộp thư sửa sự kiện để cập nhật vector, xem tình trạng vector
+from event_vector_sync import event_vector_loop, get_vector_status
 
 
 @asynccontextmanager
@@ -189,27 +185,11 @@ def search(q: str, top_k: int = 10):
     if query_text == "":
         return {"query": q, "event_list": []}
 
-    ranked_list = search_events(query_text, top_k, True)
-
-    id_list = []
-    for ranked in ranked_list:
-        id_list.append(ranked[1])
-    event_list = get_not_ended_events_by_ids(id_list)
-
-    # Kèm điểm để dễ kiểm tra: điểm RRF, hạng theo vector, hạng theo từ khóa (0 = không có trong bảng đó)
-    ranked_by_id = {}
-    for ranked in ranked_list:
-        ranked_by_id[ranked[1]] = ranked
-    for event_data in event_list:
-        ranked = ranked_by_id[event_data["id"]]
-        event_data["searchScore"] = round(ranked[0], 5)
-        event_data["vectorRank"] = ranked[2]
-        event_data["keywordRank"] = ranked[3]
+    event_list = get_events_by_text(query_text, top_k)
     return {"query": q, "event_list": event_list}
 
 
 @app.get("/vector-status")
-def get_vector_status():
-    # Xem đã có bao nhiêu sự kiện có vector và còn bao nhiêu sự kiện đang chờ tạo lại vector
-    row_list = run_query("SELECT COUNT(*) AS pending_count FROM event_ai_sync_logs WHERE status = 'PENDING'", {})
-    return {"vector_count": count_vectors(), "pending_change_count": row_list[0]["pending_count"]}
+def vector_status():
+    # Xem đã có bao nhiêu sự kiện có vector và còn bao nhiêu thư chưa đọc (sự kiện đang chờ tạo lại vector)
+    return get_vector_status()

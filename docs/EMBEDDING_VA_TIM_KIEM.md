@@ -47,7 +47,7 @@ Tên thể loại chỉ là chữ giúp model hiểu ngữ cảnh, **không có 
 - So 1 vector với tất cả sự kiện = 1 phép nhân ma trận (vector đã chuẩn hóa nên tích vô hướng chính là cosine). Vài nghìn sự kiện mất dưới 1 ms.
 - ChromaDB, pgvector hay FAISS chỉ cần khi có hàng triệu vector. Ở quy mô EventHub, chúng chỉ làm thêm việc cài đặt mà không nhanh hơn.
 - File vector ghi kèm tên 2 model và phiên bản cách ghép chữ. Đổi bất kỳ thứ nào thì vector tự được tạo lại hết.
-- **Có 3 ma trận, cùng thứ tự sự kiện:** vector của model tìm kiếm (dùng cho `/search`), vector gốc của model gợi ý liên quan, và vector đã **trừ trung bình** của model gợi ý liên quan (mục 5). Cấu hình `RELATED_MEAN_CENTERING` chọn dùng ma trận nào. Ma trận này tự bật khi model gợi ý liên quan là họ e5, và tắt với MiniLM.
+- **Có 2 không gian vector:** `search` (vector của model tìm kiếm, dùng cho `/search`) và `related` (vector của model gợi ý liên quan). Mỗi không gian là một dict `event_id -> vector`. Khi tìm, các vector được ghép thành ma trận một lần, kho thay đổi thì ghép lại.
 
 ## 4. Cập nhật vector khi admin / nhà tổ chức thêm hoặc sửa sự kiện
 
@@ -82,14 +82,14 @@ vector_đã_trừ(e)  = chuẩn_hóa(vector(e) − vector_trung_bình)
 ```
 - Chỉ dùng cho **so sự kiện với sự kiện** (gợi ý liên quan, sự kiện giống). Tìm kiếm vẫn dùng vector gốc, vì câu tìm kiếm có phân bố khác vector sự kiện.
 - Mỗi khi thêm, sửa hoặc xóa sự kiện thì tính lại vector trung bình và cả ma trận (vài nghìn sự kiện mất vài ms).
-- **Model MiniLM (đang dùng cho gợi ý liên quan) không cần bước này:** cosine của nó đã trải rộng (0.02 đến 0.88), và trừ trung bình còn làm nó giảm nhẹ (81.0% xuống 79.0%). Vì vậy với cấu hình hiện tại, bước này tự tắt.
+- **Model MiniLM (đang dùng cho gợi ý liên quan) không cần bước này:** cosine của nó đã trải rộng (0.02 đến 0.88), và trừ trung bình còn làm nó giảm nhẹ (81.0% xuống 79.0%). Vì vậy dịch vụ không dùng bước này nữa, chỉ còn đo trong `e2e_test/embedding_models/evaluate_search.py` để so sánh.
 - Ví dụ "giống sự kiện EDM 12": với e5-small, mọi kết quả đều có cosine khoảng 0.90 nên khó phân biệt. Với MiniLM, EDM Đà Nẵng đứng đầu với 0.69, tách hẳn khỏi các kết quả sau (0.56, 0.45).
 
 ### `GET /recommend/related/{user_id}`: liên quan tới sở thích của user
 ```
 sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) + 3 sự kiện điểm yêu thích cao nhất (trọng số = điểm / điểm cao nhất)
 điểm liên quan(e) = Σ trọng_số_gốc × cosine(vector_liên_quan(gốc), vector_liên_quan(e)) / Σ trọng_số_gốc
-vector_liên_quan = vector của model gợi ý liên quan (MiniLM; trừ trung bình nếu là model họ e5)
+vector_liên_quan = vector của model gợi ý liên quan (MiniLM)
 ```
 Chỉ giữ sự kiện chưa kết thúc. Bỏ ra: sự kiện gốc, sự kiện đã mua, sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện bị điểm âm.
 

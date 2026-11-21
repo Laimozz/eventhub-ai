@@ -28,6 +28,21 @@ def run_query(sql, params):
     return row_list
 
 
+def run_update(sql, params):
+    # Chạy 1 câu UPDATE / INSERT / DELETE rồi lưu lại
+    # hàm thư viện psycopg2: mở kết nối tới DB
+    connection = psycopg2.connect(**DB_CONFIG)
+    try:
+        with connection.cursor() as cursor:
+            # hàm thư viện psycopg2: chạy câu SQL, truyền tham số riêng
+            cursor.execute(sql, params)
+        # hàm thư viện psycopg2: lưu thay đổi
+        connection.commit()
+    finally:
+        # hàm thư viện psycopg2: đóng kết nối
+        connection.close()
+
+
 def get_not_ended_events_by_ids(event_id_list):
     # Lấy thông tin để hiển thị của các sự kiện CHƯA KẾT THÚC, giữ đúng thứ tự trong event_id_list
     if len(event_id_list) == 0:
@@ -90,22 +105,27 @@ EVENT_TEXT_SQL = """
 """
 
 
-def get_event_texts(event_id_list):
-    # Lấy thông tin để mã hóa thành vector (tên, mô tả, thể loại, thành phố, nhà tổ chức, khách mời).
-    # event_id_list = None thì lấy tất cả sự kiện (dùng khi tạo lại toàn bộ vector)
-    if event_id_list is None:
-        sql = EVENT_TEXT_SQL + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
-        return run_query(sql, {})
-    if len(event_id_list) == 0:
-        return []
-    sql = (EVENT_TEXT_SQL + " WHERE e.id = ANY(%(event_id_list)s)"
-           + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id")
-    return run_query(sql, {"event_id_list": event_id_list})
+def get_all_event_texts():
+    # Lấy nội dung của TẤT CẢ sự kiện để đổi thành vector (dùng khi tạo lại toàn bộ vector)
+    sql = EVENT_TEXT_SQL + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
+    return run_query(sql, {})
 
 
-def get_pending_event_changes(limit):
-    # Lấy các sự kiện vừa được admin/nhà tổ chức thêm hoặc sửa (trigger của backend ghi vào event_ai_sync_logs).
-    # Mỗi sự kiện chỉ có 1 dòng: sửa nhiều lần liên tiếp thì trigger tự gộp lại, nên không mã hóa thừa
+def get_event_text(event_id):
+    # Lấy nội dung của 1 sự kiện để đổi thành vector. Sự kiện không còn trong DB (đã bị xóa) thì trả về None
+    sql = (EVENT_TEXT_SQL + " WHERE e.id = %(event_id)s"
+           + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email")
+    row_list = run_query(sql, {"event_id": event_id})
+    if len(row_list) == 0:
+        return None
+    return row_list[0]
+
+
+# ---- "Hộp thư" event_ai_sync_logs: mỗi khi admin/nhà tổ chức thêm hoặc sửa sự kiện, trigger của backend
+# ---- bỏ 1 thư PENDING (chưa đọc). Sửa nhiều lần liên tiếp thì trigger gộp lại thành 1 thư.
+
+def get_unread_event_changes(limit):
+    # Lấy các thư chưa đọc (status = PENDING), thư cũ trước
     sql = """
     SELECT event_id, updated_at
     FROM event_ai_sync_logs
@@ -116,27 +136,21 @@ def get_pending_event_changes(limit):
     return run_query(sql, {"limit": limit})
 
 
-def mark_event_changes_done(change_list):
-    # Đánh dấu đã tạo vector xong. Chỉ đánh dấu nếu updated_at chưa đổi: nếu sự kiện bị sửa thêm lần nữa
-    # trong lúc đang mã hóa thì dòng đó vẫn là PENDING, lần sau sẽ mã hóa lại (không bỏ sót lần sửa nào)
-    if len(change_list) == 0:
-        return
+def mark_event_change_read(event_id, updated_at):
+    # Đánh dấu 1 thư là đã đọc (status = PROCESSED). Chỉ đánh dấu nếu updated_at chưa đổi: nếu sự kiện bị sửa thêm
+    # lần nữa trong lúc đang tạo vector thì thư vẫn là chưa đọc, lần sau tạo lại (không bỏ sót lần sửa nào)
     sql = """
     UPDATE event_ai_sync_logs
     SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP
-    WHERE event_id = %s AND updated_at = %s
+    WHERE event_id = %(event_id)s AND updated_at = %(updated_at)s
     """
-    # hàm thư viện psycopg2: mở kết nối tới DB
-    connection = psycopg2.connect(**DB_CONFIG)
-    try:
-        with connection.cursor() as cursor:
-            for change in change_list:
-                # hàm thư viện psycopg2: chạy câu UPDATE cho từng sự kiện
-                cursor.execute(sql, (change["event_id"], change["updated_at"]))
-        # hàm thư viện psycopg2: lưu tất cả trong 1 lần
-        connection.commit()
-    finally:
-        connection.close()
+    run_update(sql, {"event_id": event_id, "updated_at": updated_at})
+
+
+def count_unread_event_changes():
+    # Đếm số thư chưa đọc (số sự kiện đang chờ tạo lại vector)
+    row_list = run_query("SELECT COUNT(*) AS unread_count FROM event_ai_sync_logs WHERE status = 'PENDING'", {})
+    return row_list[0]["unread_count"]
 
 
 def search_events_by_keyword(query_text, limit, only_not_ended):

@@ -75,7 +75,7 @@ SCORE_REMOVE_BELOW = 0.05
 # ====== GỢI Ý ======
 DEFAULT_TOP_K = 6              # mỗi API trả về bao nhiêu sự kiện nếu không truyền top_k
 MIN_INTEREST_SCORE = 0.5       # điểm từ mức này trở lên mới coi là "đang quan tâm"
-RELATED_BASE_EVENT_COUNT = 3   # lấy 3 sự kiện điểm cao nhất (và tối đa 3 sự kiện mới mua) làm gốc để tìm sự kiện liên quan
+FAVORITE_EVENT_COUNT = 3       # lấy 3 sự kiện user thích nhất (mới mua hoặc điểm cao) làm gốc để tìm sự kiện liên quan
 RELATED_CANDIDATE_COUNT = 100  # lấy 100 sự kiện giống nhất theo vector, rồi mới hỏi DB xem cái nào chưa kết thúc
 
 # ====== EMBEDDING (vector sự kiện) ======
@@ -94,23 +94,17 @@ RELATED_CANDIDATE_COUNT = 100  # lấy 100 sự kiện giống nhất theo vecto
 SEARCH_MODEL_NAME = os.getenv("SEARCH_MODEL_NAME", "intfloat/multilingual-e5-small")
 RELATED_MODEL_NAME = os.getenv("RELATED_MODEL_NAME", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
-# Trừ vector trung bình (mean-centering) cho model gợi ý liên quan hay không.
-# Chỉ có ích với model họ e5 (cosine giữa mọi cặp sự kiện sát nhau 0.78-0.95): 72.6% -> 75.2%.
-# Với MiniLM (cosine đã trải rộng 0.02-0.88) thì làm giảm: 81.0% -> 79.0%, nên tự tắt.
-RELATED_MEAN_CENTERING = False
-if "e5" in RELATED_MODEL_NAME:
-    RELATED_MEAN_CENTERING = True
-
-EMBEDDING_BATCH_SIZE = 16             # mã hóa bấy nhiêu sự kiện 1 lần
+# Đổi chữ thành vector thì nhớ bấy nhiêu đoạn chữ gần đây (câu tìm kiếm hay gặp không phải chạy model lại)
+TEXT_VECTOR_CACHE_SIZE = 1024
 # Bật/tắt phần vector (1 = bật). Bài test hiệu năng ghi log tắt đi để chỉ đo phần nhận log
 EMBEDDING_ENABLED = os.getenv("EMBEDDING_ENABLED", "1") == "1"
 
 VECTOR_FOLDER = os.path.join(BASE_FOLDER, "vectors")
 VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
 
-# Cứ bấy nhiêu giây xem bảng event_ai_sync_logs (admin/nhà tổ chức thêm hoặc sửa sự kiện) 1 lần
+# Cứ bấy nhiêu giây đọc "hộp thư" event_ai_sync_logs 1 lần (admin/nhà tổ chức thêm hoặc sửa sự kiện thì có thư mới)
 EVENT_SYNC_SECONDS = 5
-EVENT_SYNC_MAX_PER_ROUND = 200        # mỗi lần lấy tối đa bấy nhiêu sự kiện cần tạo lại vector
+EVENT_SYNC_MAX_PER_ROUND = 200        # mỗi lần đọc tối đa bấy nhiêu thư chưa đọc (sự kiện cần tạo lại vector)
 
 # ====== TÌM KIẾM BẰNG CHỮ (/search) ======
 # Lai 2 cách rồi gộp bằng RRF (Reciprocal Rank Fusion), giống hybrid search của Elasticsearch, Azure AI Search:
@@ -123,7 +117,6 @@ SEARCH_RRF_K = 60             # hằng số k của RRF, 60 là giá trị mặc
 # Từ khóa vẫn giúp bắt đúng tên riêng và tìm ra ngay sự kiện vừa tạo khi vector chưa kịp mã hóa.
 SEARCH_VECTOR_WEIGHT = 3.0
 SEARCH_KEYWORD_WEIGHT = 1.0
-SEARCH_CACHE_SIZE = 256       # nhớ vector của bấy nhiêu câu tìm kiếm gần đây (tìm lại thì không phải mã hóa lại)
 
 # Sự kiện hot = số vé đã bán / số ngày đã mở bán (ít nhất HOT_MIN_DAYS ngày, tránh chia cho số quá nhỏ)
 HOT_MIN_DAYS = 1.0

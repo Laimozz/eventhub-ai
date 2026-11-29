@@ -1,0 +1,17 @@
+# Cấu hình chung cho cả dự án: mọi file Python format cùng một kiểu.
+# Format lại toàn bộ (chạy ở thư mục gốc eventhub-ai):  python -m black .
+#   (cài 1 lần: pip install black)
+
+[tool.black]
+# Mỗi dòng tối đa 100 ký tự: vừa màn hình, không phải kéo ngang khi đọc
+line-length = 100
+# Danh sách ngắn thì gom lại 1 dòng, dài quá 100 ký tự mới tách mỗi phần tử 1 dòng
+skip-magic-trailing-comma = true
+# Không đụng vào dữ liệu sinh ra khi chạy
+extend-exclude = '''
+(
+  log_data
+  | run_data
+  | results
+)
+'''

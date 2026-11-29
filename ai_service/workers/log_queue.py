@@ -1,13 +1,18 @@
 # thư viện chuẩn Python: queue - hàng đợi an toàn khi nhiều thread dùng chung
 import queue
+
 # thư viện chuẩn Python: threading - tạo thread và cờ dừng
 import threading
+
 # thư viện chuẩn Python: time - lấy thời gian
 import time
+
 # thư viện chuẩn Python: os - làm việc với file và đường dẫn
 import os
+
 # thư viện chuẩn Python: json - đổi dict thành chuỗi để ghi file
 import json
+
 # từ file: config.py - số phần chia, thư mục pending, cỡ hàng đợi, cỡ lô, thời gian chờ
 from config import NUMBER_OF_PART, PENDING_FOLDER, QUEUE_MAX_SIZE, BATCH_SIZE, FLUSH_SECONDS
 

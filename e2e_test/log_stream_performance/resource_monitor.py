@@ -5,12 +5,16 @@
 
 # thư viện: psutil - đo CPU, RAM của process và của máy
 import psutil
+
 # thư viện: psycopg2 - hỏi PostgreSQL đang có bao nhiêu kết nối
 import psycopg2
+
 # thư viện chuẩn Python: threading - chạy việc đo ở thread riêng
 import threading
+
 # thư viện chuẩn Python: time - lấy thời gian, ngủ giữa 2 lần đo
 import time
+
 # từ file: test_config.py - thời gian giữa 2 lần đo, tên database test, hàm lấy thông tin kết nối
 from test_config import MONITOR_INTERVAL_SECONDS, TEST_DB_NAME, get_db_config
 
@@ -42,7 +46,8 @@ def monitor_loop(process_id_list, sample_list, stop_event):
     # hàm thư viện psutil: gọi trước để lần sau ra số đúng
     psutil.cpu_percent()
 
-    # Dùng kết nối tới DB "postgres" (không phải DB test) để không tính chính nó vào số kết nối DB test
+    # Dùng kết nối tới DB "postgres"
+    # (không phải DB test) để không tính chính nó vào số kết nối DB test
     # hàm thư viện psycopg2: mở kết nối, autocommit để mỗi câu đếm thấy số mới nhất
     admin_connection = psycopg2.connect(**get_db_config("postgres"))
     admin_connection.autocommit = True
@@ -57,21 +62,24 @@ def monitor_loop(process_id_list, sample_list, stop_event):
         server_ram_mb = 0.0
         for one_process in process_list:
             try:
-                # hàm thư viện psutil: % CPU của process từ lần đo trước (100% = 1 nhân CPU chạy hết sức)
+                # hàm thư viện psutil: % CPU của process từ lần đo trước
+                # (100% = 1 nhân CPU chạy hết sức)
                 server_cpu_percent = server_cpu_percent + one_process.cpu_percent()
                 # hàm thư viện psutil: RAM process đang dùng (byte)
                 server_ram_mb = server_ram_mb + one_process.memory_info().rss / 1024 / 1024
             except psutil.Error:
                 pass
 
-        sample_list.append({
-            "time": time.time() - start_time,
-            "server_cpu_percent": server_cpu_percent,
-            "server_ram_mb": server_ram_mb,
-            # hàm thư viện psutil: % CPU của cả máy (100% = mọi nhân chạy hết sức)
-            "machine_cpu_percent": psutil.cpu_percent(),
-            "db_connection_count": count_db_connections(admin_connection),
-        })
+        sample_list.append(
+            {
+                "time": time.time() - start_time,
+                "server_cpu_percent": server_cpu_percent,
+                "server_ram_mb": server_ram_mb,
+                # hàm thư viện psutil: % CPU của cả máy (100% = mọi nhân chạy hết sức)
+                "machine_cpu_percent": psutil.cpu_percent(),
+                "db_connection_count": count_db_connections(admin_connection),
+            }
+        )
 
     admin_connection.close()
 
@@ -82,7 +90,9 @@ def start_monitor(process_id_list):
     # hàm thư viện threading: tạo cờ dừng
     stop_event = threading.Event()
     # hàm thư viện threading: tạo thread chạy monitor_loop
-    monitor_thread = threading.Thread(target=monitor_loop, args=(process_id_list, sample_list, stop_event), daemon=True)
+    monitor_thread = threading.Thread(
+        target=monitor_loop, args=(process_id_list, sample_list, stop_event), daemon=True
+    )
     # hàm thư viện threading: bắt đầu chạy thread
     monitor_thread.start()
     return monitor_thread, stop_event, sample_list

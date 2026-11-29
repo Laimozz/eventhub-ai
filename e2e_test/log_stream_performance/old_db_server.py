@@ -6,10 +6,13 @@
 
 # thư viện: fastapi - tạo app web
 from fastapi import FastAPI
+
 # thư viện: pydantic - khai báo dạng dữ liệu nhận vào
 from pydantic import BaseModel
+
 # thư viện: psycopg2 - kết nối PostgreSQL
 import psycopg2
+
 # từ file: test_config.py - tên database test và hàm lấy thông tin kết nối
 from test_config import TEST_DB_NAME, get_db_config
 
@@ -31,7 +34,8 @@ class LogInput(BaseModel):
 def receive_log(log_input: LogInput):
     # Mỗi log là 1 lần: mở kết nối -> INSERT -> COMMIT -> đóng kết nối
     sql = """
-    INSERT INTO user_event_interactions_old (users_id, events_id, interaction_type, dwell_seconds, rec_session_id, created_at)
+    INSERT INTO user_event_interactions_old
+        (users_id, events_id, interaction_type, dwell_seconds, rec_session_id, created_at)
     VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
     RETURNING id
     """
@@ -40,13 +44,16 @@ def receive_log(log_input: LogInput):
     try:
         with connection.cursor() as cursor:
             # hàm thư viện psycopg2: chạy câu INSERT
-            cursor.execute(sql, (
-                log_input.user_id,
-                log_input.event_id,
-                log_input.action,
-                log_input.view_seconds,
-                log_input.session_id,
-            ))
+            cursor.execute(
+                sql,
+                (
+                    log_input.user_id,
+                    log_input.event_id,
+                    log_input.action,
+                    log_input.view_seconds,
+                    log_input.session_id,
+                ),
+            )
             # hàm thư viện psycopg2: lấy id vừa thêm
             new_row = cursor.fetchone()
         # hàm thư viện psycopg2: lưu hẳn vào ổ đĩa
@@ -60,5 +67,6 @@ def receive_log(log_input: LogInput):
 
 @app.get("/queue-size")
 def get_queue_size():
-    # Có cho giống server cách mới (để file test kiểm tra server đã chạy chưa). Cách cũ không có hàng đợi.
+    # Có cho giống server cách mới
+    # (để file test kiểm tra server đã chạy chưa). Cách cũ không có hàng đợi.
     return {"size": 0}

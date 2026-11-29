@@ -1,32 +1,42 @@
-# Kho vector sự kiện (tầng lưu trữ, giống tầng SQL nhưng cho vector): nằm trên RAM, lưu thêm ra file .npz
-# để khởi động lại không phải tạo lại. Vài nghìn sự kiện x 384 chiều chỉ vài MB, tìm gần nhất bằng 1 phép nhân ma trận
-# mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng (ChromaDB, pgvector chỉ đáng dùng khi có hàng triệu vector).
+# Kho vector sự kiện (tầng lưu trữ, giống tầng SQL nhưng cho vector):
+# nằm trên RAM, lưu thêm ra file .npz
+# để khởi động lại không phải tạo lại. Vài nghìn sự kiện x 384 chiều chỉ vài MB,
+# tìm gần nhất bằng 1 phép nhân ma trận
+# mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng
+# (ChromaDB, pgvector chỉ đáng dùng khi có hàng triệu vector).
 #
 # Có 2 "không gian vector", mỗi không gian là 1 dict event_id -> vector:
 #   - "search"  : vector của model tìm kiếm (SEARCH_MODEL_NAME), so câu tìm kiếm với sự kiện
 #   - "related" : vector của model gợi ý liên quan (RELATED_MODEL_NAME), so sự kiện với sự kiện
 #
-# Các hàm: set_event_vector, remove_event_vector, get_event_vector, find_nearest_events, count_vectors,
+# Các hàm: set_event_vector, remove_event_vector,
+# get_event_vector, find_nearest_events, count_vectors,
 #          load_store, save_store
 
 # thư viện: numpy - ma trận vector, nhân ma trận
 import numpy
+
 # thư viện chuẩn Python: threading - khóa để thread cập nhật vector và API tìm kiếm không đụng nhau
 import threading
+
 # thư viện chuẩn Python: os - kiểm tra file, đổi tên file
 import os
+
 # từ file: config.py - đường dẫn file vector, tên 2 model
 from config import VECTOR_FILE, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
 
-# Vector chỉ dùng lại được nếu tạo bằng đúng 2 model và đúng cách ghép chữ, nên lưu vào file để kiểm tra.
-# EVENT_TEXT_VERSION: tăng lên mỗi khi đổi cách ghép chữ (embedding.make_event_text) hoặc tiền tố (embedding.get_prefix)
+# Vector chỉ dùng lại được nếu tạo bằng đúng 2 model và đúng cách ghép chữ,
+# nên lưu vào file để kiểm tra.
+# EVENT_TEXT_VERSION: tăng lên mỗi khi đổi cách ghép chữ
+# (embedding.make_event_text) hoặc tiền tố (embedding.get_prefix)
 EVENT_TEXT_VERSION = "4"
 VECTOR_VERSION = SEARCH_MODEL_NAME + "|" + RELATED_MODEL_NAME + "|" + EVENT_TEXT_VERSION
 SPACE_NAME_LIST = ["search", "related"]
 
 # vector_by_id: event_id -> vector của từng không gian
 store = {"search": {}, "related": {}}
-# Ma trận ghép từ các vector để tìm cho nhanh. Kho thay đổi thì ma trận cũ bị bỏ (None), lần tìm sau ghép lại
+# Ma trận ghép từ các vector để tìm cho nhanh.
+# Kho thay đổi thì ma trận cũ bị bỏ (None), lần tìm sau ghép lại
 matrix_cache = {"search": None, "related": None}
 # hàm thư viện threading: tạo khóa
 store_lock = threading.Lock()
@@ -55,7 +65,8 @@ def get_event_vector(space_name, event_id):
 
 
 def find_nearest_events(space_name, vector, top_n):
-    # Tìm top_n sự kiện có vector gần vector cho trước nhất. Trả về [[độ giống cosine, event_id], ...], gần nhất trước
+    # Tìm top_n sự kiện có vector gần vector cho trước nhất.
+    # Trả về [[độ giống cosine, event_id], ...], gần nhất trước
     with store_lock:
         if len(store[space_name]) == 0:
             return []
@@ -69,7 +80,8 @@ def find_nearest_events(space_name, vector, top_n):
         id_list = matrix_cache[space_name][0]
         matrix = matrix_cache[space_name][1]
 
-    # hàm thư viện numpy: nhân ma trận (vector đã chuẩn hóa độ dài 1 nên kết quả chính là độ giống cosine)
+    # hàm thư viện numpy: nhân ma trận
+    # (vector đã chuẩn hóa độ dài 1 nên kết quả chính là độ giống cosine)
     similarity_array = matrix @ vector
     # hàm thư viện numpy: lấy vị trí các phần tử xếp từ lớn tới nhỏ
     order = numpy.argsort(-similarity_array)
@@ -86,7 +98,8 @@ def count_vectors():
 
 
 def load_store():
-    # Đọc file vector. Trả về True nếu đọc được và đúng model đang dùng, False nếu cần tạo lại từ đầu
+    # Đọc file vector. Trả về True nếu đọc được và đúng model đang dùng,
+    # False nếu cần tạo lại từ đầu
     if os.path.exists(VECTOR_FILE) == False:
         return False
 
@@ -119,7 +132,12 @@ def save_store():
 
     temp_path = VECTOR_FILE + ".tmp.npz"
     # hàm thư viện numpy: ghi nhiều mảng vào 1 file .npz
-    numpy.savez(temp_path, id_list=numpy.array(id_list, dtype=numpy.int64), search=matrix_by_space["search"],
-                related=matrix_by_space["related"], model_name=numpy.array(VECTOR_VERSION))
+    numpy.savez(
+        temp_path,
+        id_list=numpy.array(id_list, dtype=numpy.int64),
+        search=matrix_by_space["search"],
+        related=matrix_by_space["related"],
+        model_name=numpy.array(VECTOR_VERSION),
+    )
     # hàm thư viện os: thay file cũ bằng file mới trong 1 bước
     os.replace(temp_path, VECTOR_FILE)

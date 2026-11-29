@@ -1,25 +1,45 @@
-# Chạy: python worker.py
+# Chạy (trong thư mục ai_service): python -m workers.worker
 # Chỉ mở 1 cửa sổ worker. Chương trình tự bật NUMBER_OF_PART thread,
 # thread số N chỉ xử lý file trong thư mục part_N (user_id chia NUMBER_OF_PART dư N).
 # Log user KHÔNG ghi vào DB: worker đọc lô log rồi cập nhật file điểm score/user_<id>.json
 
 # thư viện chuẩn Python: os - làm việc với file và đường dẫn
 import os
+
 # thư viện chuẩn Python: threading - tạo thread
 import threading
+
 # thư viện chuẩn Python: time - cho thread nghỉ khi không có việc
 import time
+
 # thư viện chuẩn Python: json - đổi chuỗi trong file thành dict
 import json
-# từ file: config.py - số phần chia, thư mục pending/done, thời gian nghỉ, chu kỳ ghi điểm, hàm make_folders (tạo thư mục)
-from config import NUMBER_OF_PART, PENDING_FOLDER, DONE_FOLDER, WORKER_SLEEP_SECONDS, SCORE_SAVE_SECONDS, make_folders
-# từ file: score.py - đọc/ghi file điểm của user, cập nhật điểm từ log, xóa điểm quá nhỏ
-from score import read_user_file, write_user_file, update_user_with_logs, remove_small_scores
+
+# từ file: config.py - số phần chia, thư mục pending/done,
+# thời gian nghỉ, chu kỳ ghi điểm, hàm make_folders (tạo thư mục)
+from config import (
+    NUMBER_OF_PART,
+    PENDING_FOLDER,
+    DONE_FOLDER,
+    WORKER_SLEEP_SECONDS,
+    SCORE_SAVE_SECONDS,
+    make_folders,
+)
+
+# từ file: services/score_service.py - đọc/ghi file điểm của user,
+# cập nhật điểm từ log, xóa điểm quá nhỏ
+from services.score_service import (
+    read_user_file,
+    write_user_file,
+    update_user_with_logs,
+    remove_small_scores,
+)
 
 
 def update_scores_from_batch(log_list, file_name, user_cache):
     # Tính điểm từ 1 lô log vào user_cache (điểm nằm trên RAM, CHƯA ghi file).
-    # Ghi file để sau, gom nhiều lô 1 lần (hàm save_user_cache), để không phải ghi lại file của user sau mỗi lô.
+    # Ghi file để sau, gom nhiều lô 1 lần (hàm save_user_cache),
+    # để không phải ghi lại file của user sau mỗi lô.
 
     # --- Bước 1: gom log theo user_id (giữ nguyên thứ tự thời gian) ---
     user_log_dict = {}
@@ -35,7 +55,8 @@ def update_scores_from_batch(log_list, file_name, user_cache):
             user_cache[user_id] = read_user_file(user_id)
         user_data = user_cache[user_id]
 
-        # Nếu lô này đã được tính cho user rồi (worker từng bị tắt giữa chừng) thì bỏ qua, tránh cộng điểm 2 lần.
+        # Nếu lô này đã được tính cho user rồi
+        # (worker từng bị tắt giữa chừng) thì bỏ qua, tránh cộng điểm 2 lần.
         # Tên file lô có dạng batch_<thời gian>.batch nên so sánh tên là so sánh thời gian
         if user_data["last_batch_name"] < file_name:
             update_user_with_logs(user_data, user_log_dict[user_id])
@@ -43,8 +64,10 @@ def update_scores_from_batch(log_list, file_name, user_cache):
 
 
 def save_user_cache(user_cache, waiting_batch_list, pending_part_folder, done_part_folder):
-    # Ghi điểm trên RAM ra file (mỗi user 1 lần), xong mới chuyển các file lô đã tính sang thư mục done.
-    # Nếu worker bị tắt trước bước này thì file lô vẫn còn trong pending, lần chạy sau tính lại (không mất log).
+    # Ghi điểm trên RAM ra file (mỗi user 1 lần),
+    # xong mới chuyển các file lô đã tính sang thư mục done.
+    # Nếu worker bị tắt trước bước này thì file lô vẫn còn trong pending,
+    # lần chạy sau tính lại (không mất log).
 
     # --- Bước 1: ghi file điểm của từng user ---
     now_time = time.time()
@@ -67,12 +90,13 @@ def worker_loop(part_number):
     done_part_folder = os.path.join(DONE_FOLDER, "part_" + str(part_number))
     thread_name = "thread " + str(part_number)
 
-    user_cache = {}           # điểm của các user đã tính nhưng chưa ghi file
-    waiting_batch_list = []   # các file lô đã tính vào user_cache nhưng chưa chuyển sang done
+    user_cache = {}  # điểm của các user đã tính nhưng chưa ghi file
+    waiting_batch_list = []  # các file lô đã tính vào user_cache nhưng chưa chuyển sang done
     last_save_time = time.time()
 
     while True:
-        # --- Giai đoạn 1: lọc ra các file .batch đang chờ (bỏ file .tmp đang ghi dở và file đã tính rồi) ---
+        # --- Giai đoạn 1: lọc ra các file .batch đang chờ
+        # (bỏ file .tmp đang ghi dở và file đã tính rồi) ---
         # hàm thư viện os: lấy tên tất cả file trong thư mục
         all_name_list = os.listdir(pending_part_folder)
         batch_name_list = []
@@ -97,11 +121,22 @@ def worker_loop(part_number):
 
         # --- Giai đoạn 3: cứ SCORE_SAVE_SECONDS giây ghi điểm ra file 1 lần ---
         if len(waiting_batch_list) > 0 and time.time() - last_save_time >= SCORE_SAVE_SECONDS:
-            # Có lỗi thì KHÔNG để thread chết: bỏ điểm trên RAM, để nguyên file lô trong pending, lần sau tính lại.
-            # User nào đã được ghi xong thì lần sau tự bỏ qua nhờ last_batch_name, nên không bị cộng 2 lần.
+            # Có lỗi thì KHÔNG để thread chết: bỏ điểm trên RAM,
+            # để nguyên file lô trong pending, lần sau tính lại.
+            # User nào đã được ghi xong thì lần sau tự bỏ qua nhờ last_batch_name,
+            # nên không bị cộng 2 lần.
             try:
-                save_user_cache(user_cache, waiting_batch_list, pending_part_folder, done_part_folder)
-                print(thread_name, "ghi điểm", len(user_cache), "user từ", len(waiting_batch_list), "file lô")
+                save_user_cache(
+                    user_cache, waiting_batch_list, pending_part_folder, done_part_folder
+                )
+                print(
+                    thread_name,
+                    "ghi điểm",
+                    len(user_cache),
+                    "user từ",
+                    len(waiting_batch_list),
+                    "file lô",
+                )
             except OSError as error:
                 print(thread_name, "lỗi khi ghi điểm:", error, "- sẽ thử lại")
             user_cache = {}

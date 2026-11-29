@@ -7,19 +7,24 @@
 
 # thư viện: fastapi - tạo app web
 from fastapi import FastAPI
+
 # thư viện: pydantic - khai báo dạng dữ liệu nhận vào
 from pydantic import BaseModel
+
 # thư viện: psycopg2 - pool kết nối PostgreSQL dùng chung cho nhiều thread
 from psycopg2.pool import ThreadedConnectionPool
+
 # thư viện chuẩn Python: threading - Semaphore để request chờ khi pool đang hết kết nối rảnh
 import threading
+
 # từ file: test_config.py - tên database test, số kết nối trong pool, hàm lấy thông tin kết nối
 from test_config import TEST_DB_NAME, DB_POOL_SIZE, get_db_config
 
 # hàm thư viện psycopg2: tạo pool, mở sẵn DB_POOL_SIZE kết nối
 connection_pool = ThreadedConnectionPool(DB_POOL_SIZE, DB_POOL_SIZE, **get_db_config(TEST_DB_NAME))
 
-# Pool của psycopg2 báo lỗi ngay khi hết kết nối rảnh, nên dùng Semaphore để request XẾP HÀNG chờ thay vì lỗi
+# Pool của psycopg2 báo lỗi ngay khi hết kết nối rảnh,
+# nên dùng Semaphore để request XẾP HÀNG chờ thay vì lỗi
 # hàm thư viện threading: tạo "vé vào cửa", chỉ có DB_POOL_SIZE vé
 pool_ticket = threading.BoundedSemaphore(DB_POOL_SIZE)
 
@@ -39,7 +44,8 @@ class LogInput(BaseModel):
 def receive_log(log_input: LogInput):
     # Mượn 1 kết nối trong pool -> INSERT -> COMMIT -> trả kết nối lại cho pool
     sql = """
-    INSERT INTO user_event_interactions_old (users_id, events_id, interaction_type, dwell_seconds, rec_session_id, created_at)
+    INSERT INTO user_event_interactions_old
+        (users_id, events_id, interaction_type, dwell_seconds, rec_session_id, created_at)
     VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
     RETURNING id
     """
@@ -50,13 +56,16 @@ def receive_log(log_input: LogInput):
         connection = connection_pool.getconn()
         try:
             with connection.cursor() as cursor:
-                cursor.execute(sql, (
-                    log_input.user_id,
-                    log_input.event_id,
-                    log_input.action,
-                    log_input.view_seconds,
-                    log_input.session_id,
-                ))
+                cursor.execute(
+                    sql,
+                    (
+                        log_input.user_id,
+                        log_input.event_id,
+                        log_input.action,
+                        log_input.view_seconds,
+                        log_input.session_id,
+                    ),
+                )
                 new_row = cursor.fetchone()
             # hàm thư viện psycopg2: lưu hẳn vào ổ đĩa
             connection.commit()

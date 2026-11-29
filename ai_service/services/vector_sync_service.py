@@ -1,22 +1,45 @@
 # Nghiệp vụ giữ cho vector của sự kiện luôn khớp với DB, theo kiểu "đọc hộp thư định kỳ":
-#   - Hộp thư là bảng event_ai_sync_logs: admin/nhà tổ chức thêm hoặc sửa sự kiện thì trigger của backend bỏ vào 1 thư
-#     chưa đọc (PENDING).
-#   - Cứ EVENT_SYNC_SECONDS giây: lấy các thư chưa đọc -> tạo lại vector của sự kiện trong thư -> đánh dấu đã đọc.
+#   - Hộp thư là bảng event_ai_sync_logs: admin/nhà tổ chức thêm hoặc sửa sự kiện thì
+#     trigger của backend bỏ vào 1 thư chưa đọc (PENDING).
+#   - Cứ EVENT_SYNC_SECONDS giây: lấy các thư chưa đọc -> tạo lại vector của sự kiện trong thư
+#     -> đánh dấu đã đọc.
 #   - Lần đầu chạy (chưa có file vector, hoặc vừa đổi model): tạo vector cho TẤT CẢ sự kiện.
 #
-# Tầng SQL ở db.py, tầng lưu vector ở vector_store.py, file này chỉ ghép các bước lại.
+# Tầng SQL ở repositories/event_repository.py, tầng lưu vector ở ai/vector_store.py,
+# file này chỉ ghép các bước lại.
 
 # thư viện chuẩn Python: time - đo thời gian
 import time
+
 # từ file: config.py - chu kỳ đọc hộp thư, số thư tối đa mỗi lần, tên 2 model
-from config import EVENT_SYNC_SECONDS, EVENT_SYNC_MAX_PER_ROUND, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
-# từ file: db.py - lấy nội dung sự kiện, lấy thư chưa đọc, đánh dấu đã đọc, đếm thư chưa đọc
-from db import (get_all_event_texts, get_event_text, get_unread_event_changes, mark_event_change_read,
-                count_unread_event_changes)
-# từ file: embedding.py - đổi chữ thành vector, ghép thông tin sự kiện thành chữ
-from embedding import convert_text_to_vector, make_event_text
-# từ file: vector_store.py - thêm/xóa vector, đếm số vector, đọc/ghi file vector
-from vector_store import set_event_vector, remove_event_vector, count_vectors, load_store, save_store
+from config import (
+    EVENT_SYNC_SECONDS,
+    EVENT_SYNC_MAX_PER_ROUND,
+    SEARCH_MODEL_NAME,
+    RELATED_MODEL_NAME,
+)
+
+# từ file: repositories/event_repository.py - lấy nội dung sự kiện,
+# lấy thư chưa đọc, đánh dấu đã đọc, đếm thư chưa đọc
+from repositories.event_repository import (
+    get_all_event_texts,
+    get_event_text,
+    get_unread_event_changes,
+    mark_event_change_read,
+    count_unread_event_changes,
+)
+
+# từ file: ai/embedding.py - đổi chữ thành vector, ghép thông tin sự kiện thành chữ
+from ai.embedding import convert_text_to_vector, make_event_text
+
+# từ file: ai/vector_store.py - thêm/xóa vector, đếm số vector, đọc/ghi file vector
+from ai.vector_store import (
+    set_event_vector,
+    remove_event_vector,
+    count_vectors,
+    load_store,
+    save_store,
+)
 
 
 def update_event_vector(event_row):
@@ -33,18 +56,26 @@ def create_all_event_vectors():
     for event_row in event_row_list:
         update_event_vector(event_row)
     save_store()
-    print("Đã tạo vector cho", len(event_row_list), "sự kiện trong", round(time.time() - start_time, 1), "giây")
+    print(
+        "Đã tạo vector cho",
+        len(event_row_list),
+        "sự kiện trong",
+        round(time.time() - start_time, 1),
+        "giây",
+    )
 
 
 def read_unread_event_changes():
-    # Đọc hộp thư: tạo lại vector cho các sự kiện vừa thêm/sửa, rồi đánh dấu thư đã đọc. Trả về số thư đã đọc
+    # Đọc hộp thư: tạo lại vector cho các sự kiện vừa thêm/sửa,
+    # rồi đánh dấu thư đã đọc. Trả về số thư đã đọc
 
     # --- Bước 1: lấy các thư chưa đọc ---
     change_list = get_unread_event_changes(EVENT_SYNC_MAX_PER_ROUND)
     if len(change_list) == 0:
         return 0
 
-    # --- Bước 2: tạo lại vector cho sự kiện trong từng thư (sự kiện đã bị xóa khỏi DB thì xóa vector) ---
+    # --- Bước 2: tạo lại vector cho sự kiện trong từng thư
+    # (sự kiện đã bị xóa khỏi DB thì xóa vector) ---
     for change in change_list:
         event_row = get_event_text(change["event_id"])
         if event_row is None:
@@ -52,7 +83,8 @@ def read_unread_event_changes():
         else:
             update_event_vector(event_row)
 
-    # --- Bước 3: lưu file vector rồi mới đánh dấu đã đọc (tắt giữa chừng thì thư vẫn chưa đọc, lần sau làm lại) ---
+    # --- Bước 3: lưu file vector rồi mới đánh dấu đã đọc
+    # (tắt giữa chừng thì thư vẫn chưa đọc, lần sau làm lại) ---
     save_store()
     for change in change_list:
         mark_event_change_read(change["event_id"], change["updated_at"])
@@ -66,7 +98,8 @@ def get_vector_status():
 
 
 def event_vector_loop(stop_event):
-    # Việc của thread nền: chuẩn bị kho vector, rồi cứ EVENT_SYNC_SECONDS giây đọc hộp thư 1 lần tới khi API tắt
+    # Việc của thread nền: chuẩn bị kho vector,
+    # rồi cứ EVENT_SYNC_SECONDS giây đọc hộp thư 1 lần tới khi API tắt
     while stop_event.is_set() == False:
         try:
             # Kho vector còn rỗng: đọc từ file, chưa có file (hoặc khác model) thì tạo lại tất cả
@@ -76,5 +109,6 @@ def event_vector_loop(stop_event):
         except Exception as error:
             # Lỗi DB tạm thời thì không để thread chết, lần sau thử lại
             print("Lỗi khi cập nhật vector sự kiện:", error, "- sẽ thử lại")
-        # hàm thư viện threading (qua stop_event): chờ EVENT_SYNC_SECONDS giây hoặc dừng ngay khi API tắt
+        # hàm thư viện threading (qua stop_event):
+        # chờ EVENT_SYNC_SECONDS giây hoặc dừng ngay khi API tắt
         stop_event.wait(EVENT_SYNC_SECONDS)

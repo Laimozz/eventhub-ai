@@ -1,52 +1,84 @@
 # Chạy: python run_e2e_test.py   (trong thư mục e2e_test, PostgreSQL phải đang chạy)
 #
 # Bài test so sánh 3 cách ghi log user với CÙNG 1 chuỗi request, tăng dần số request mỗi giây:
-#   - Cách cũ         : old_db_server.py, mỗi log mở kết nối mới, INSERT + COMMIT thẳng vào PostgreSQL
+#   - Cách cũ         : old_db_server.py, mỗi log mở kết nối mới, INSERT + COMMIT vào PostgreSQL
 #   - Cách cũ có pool : old_db_pool_server.py, dùng lại kết nối nhưng vẫn INSERT + COMMIT từng log
-#   - Cách mới        : ai_service/main.py (hàng đợi RAM -> file lô) + ai_service/worker.py (tính điểm)
+#   - Cách mới        : ai_service/main.py (hàng đợi RAM -> file lô)
+#                       + ai_service/workers/worker.py (tính điểm)
 # Kết quả (số liệu, biểu đồ, báo cáo) nằm trong results/<thời gian chạy>/
 
 # thư viện: psycopg2 - tạo database và bảng test, đếm số dòng
 import psycopg2
+
 # thư viện: requests - hỏi server đã chạy chưa, hàng đợi còn bao nhiêu log
 import requests
+
 # thư viện chuẩn Python: subprocess - bật server và worker thành process riêng
 import subprocess
+
 # thư viện chuẩn Python: sys - lấy đường dẫn python đang chạy, thêm đường dẫn import
 import sys
+
 # thư viện chuẩn Python: os - thư mục, file, biến môi trường
 import os
+
 # thư viện chuẩn Python: shutil - xóa cả thư mục
 import shutil
+
 # thư viện chuẩn Python: time - đo thời gian, ngủ
 import time
+
 # thư viện chuẩn Python: json - ghi kết quả ra file JSON
 import json
+
 # thư viện chuẩn Python: csv - ghi từng request ra file CSV
 import csv
+
 # thư viện chuẩn Python: datetime - đặt tên thư mục kết quả theo thời gian chạy
 import datetime
+
 # từ file: test_config.py - mọi con số cấu hình của bài test
 from test_config import (
-    TEST_FOLDER, AI_SERVICE_FOLDER, RUN_DATA_FOLDER, RESULT_FOLDER, SERVER_HOST, OLD_SERVER_PORT, STREAM_SERVER_PORT,
-    OLD_POOL_SERVER_PORT, DB_POOL_SIZE, MAX_OPEN_CONNECTIONS, TEST_DB_NAME, REQUEST_PER_SECOND_LEVEL_LIST, SECONDS_PER_LEVEL, PAUSE_BETWEEN_LEVEL_SECONDS, WARM_UP_REQUEST_COUNT,
-    RANDOM_SEED, WORKER_FINISH_TIMEOUT_SECONDS, REQUEST_TIMEOUT_SECONDS, get_db_config,
+    TEST_FOLDER,
+    AI_SERVICE_FOLDER,
+    RUN_DATA_FOLDER,
+    RESULT_FOLDER,
+    SERVER_HOST,
+    OLD_SERVER_PORT,
+    STREAM_SERVER_PORT,
+    OLD_POOL_SERVER_PORT,
+    DB_POOL_SIZE,
+    MAX_OPEN_CONNECTIONS,
+    TEST_DB_NAME,
+    REQUEST_PER_SECOND_LEVEL_LIST,
+    SECONDS_PER_LEVEL,
+    PAUSE_BETWEEN_LEVEL_SECONDS,
+    WARM_UP_REQUEST_COUNT,
+    RANDOM_SEED,
+    WORKER_FINISH_TIMEOUT_SECONDS,
+    REQUEST_TIMEOUT_SECONDS,
+    get_db_config,
 )
+
 # từ file: load_generator.py - tạo danh sách request, bắn tải 1 mức, tạo bộ sinh số ngẫu nhiên
 from load_generator import make_request_plan, run_one_level, make_random_generator
+
 # từ file: resource_monitor.py - bật/tắt thread đo CPU, RAM, số kết nối DB
 from resource_monitor import start_monitor, stop_monitor
+
 # từ file: make_report.py - vẽ biểu đồ và viết báo cáo HTML
 from make_report import create_report
 
 # Thêm thư mục ai_service vào đường dẫn import để dùng lại đúng công thức điểm của dự án
 sys.path.insert(0, AI_SERVICE_FOLDER)
-# từ file: ai_service/score.py - điểm cho 1 lần xem (để tự tính điểm đúng rồi so với kết quả của worker)
-from score import get_view_score
+# từ file: ai_service/services/score_service.py - điểm cho 1 lần xem
+# (để tự tính điểm đúng rồi so với kết quả của worker)
+from services.score_service import get_view_score
 
 
 def prepare_test_database():
-    # Tạo database eventhub_e2e_test (nếu chưa có) và tạo lại bảng log kiểu cũ (giống bảng user_event_interactions cũ)
+    # Tạo database eventhub_e2e_test (nếu chưa có) và tạo lại bảng log kiểu cũ
+    # (giống bảng user_event_interactions cũ)
     # hàm thư viện psycopg2: kết nối DB "postgres" để tạo database mới
     admin_connection = psycopg2.connect(**get_db_config("postgres"))
     admin_connection.autocommit = True
@@ -92,13 +124,17 @@ def start_process(command_list, working_folder, log_file_path):
     # Bật 1 process (server hoặc worker), ghi output ra file log
     environment = dict(os.environ)
     environment["LOG_DATA_FOLDER"] = RUN_DATA_FOLDER
-    environment["PYTHONIOENCODING"] = "utf-8"   # để print tiếng Việt ra file không bị lỗi trên Windows
-    # Bài test này chỉ đo phần ghi log, nên tắt phần vector sự kiện (nạp model embedding tốn CPU và RAM lúc khởi động)
+    # để print tiếng Việt ra file không bị lỗi trên Windows
+    environment["PYTHONIOENCODING"] = "utf-8"
+    # Bài test này chỉ đo phần ghi log, nên tắt phần vector sự kiện
+    # (nạp model embedding tốn CPU và RAM lúc khởi động)
     environment["EMBEDDING_ENABLED"] = "0"
 
     log_file = open(log_file_path, "w", encoding="utf-8")
     # hàm thư viện subprocess: chạy lệnh thành process riêng
-    one_process = subprocess.Popen(command_list, cwd=working_folder, env=environment, stdout=log_file, stderr=subprocess.STDOUT)
+    one_process = subprocess.Popen(
+        command_list, cwd=working_folder, env=environment, stdout=log_file, stderr=subprocess.STDOUT
+    )
     return one_process, log_file
 
 
@@ -112,7 +148,9 @@ def wait_until_server_ready(port):
             return
         except requests.RequestException:
             time.sleep(0.5)
-    raise RuntimeError("Server ở cổng " + str(port) + " không chạy được, xem file log trong thư mục kết quả")
+    raise RuntimeError(
+        "Server ở cổng " + str(port) + " không chạy được, xem file log trong thư mục kết quả"
+    )
 
 
 def stop_process(one_process, log_file):
@@ -135,7 +173,9 @@ def make_all_plans():
     level_plan_list = []
     for request_per_second in REQUEST_PER_SECOND_LEVEL_LIST:
         payload_list = make_request_plan(request_per_second, SECONDS_PER_LEVEL, random_generator)
-        level_plan_list.append({"request_per_second": request_per_second, "payload_list": payload_list})
+        level_plan_list.append(
+            {"request_per_second": request_per_second, "payload_list": payload_list}
+        )
     return warm_up_plan, level_plan_list
 
 
@@ -184,7 +224,8 @@ def summarize_level(result_list, request_per_second):
 
 
 def run_levels(mode_name, port, warm_up_plan, level_plan_list, after_level_function):
-    # Bắn hết các mức tải vào 1 server. after_level_function được gọi sau mỗi mức (để đếm dữ liệu đã lưu)
+    # Bắn hết các mức tải vào 1 server.
+    # after_level_function được gọi sau mỗi mức (để đếm dữ liệu đã lưu)
     url = "http://" + SERVER_HOST + ":" + str(port) + "/log"
 
     print("[" + mode_name + "] khởi động với", len(warm_up_plan), "request")
@@ -194,7 +235,13 @@ def run_levels(mode_name, port, warm_up_plan, level_plan_list, after_level_funct
     level_output_list = []
     for level_plan in level_plan_list:
         request_per_second = level_plan["request_per_second"]
-        print("[" + mode_name + "] bắn", request_per_second, "request/giây trong", SECONDS_PER_LEVEL, "giây ...")
+        print(
+            "[" + mode_name + "] bắn",
+            request_per_second,
+            "request/giây trong",
+            SECONDS_PER_LEVEL,
+            "giây ...",
+        )
 
         level_start = time.time()
         result_list = run_one_level(url, level_plan["payload_list"], request_per_second)
@@ -208,8 +255,17 @@ def run_levels(mode_name, port, warm_up_plan, level_plan_list, after_level_funct
         summary["saved_total_after_level"] = saved_count
         summary["level_start"] = level_start
         summary["level_end"] = level_end
-        print("    thành công", summary["success_percent"], "%  | timeout", summary["timeout_count"],
-              "| p95", summary["latency_p95_ms"], "ms | p99", summary["latency_p99_ms"], "ms")
+        print(
+            "    thành công",
+            summary["success_percent"],
+            "%  | timeout",
+            summary["timeout_count"],
+            "| p95",
+            summary["latency_p95_ms"],
+            "ms | p99",
+            summary["latency_p99_ms"],
+            "ms",
+        )
 
         level_output_list.append({"summary": summary, "result_list": result_list})
     return warm_up_result_list, level_output_list
@@ -219,16 +275,28 @@ def run_db_mode(mode_name, server_module_name, port, warm_up_plan, level_plan_li
     # Cách cũ (2 kiểu: mở kết nối mới mỗi log, hoặc dùng pool): mỗi log INSERT + COMMIT vào DB
     prepare_test_database()
     server_process, server_log = start_process(
-        [sys.executable, "-m", "uvicorn", server_module_name + ":app", "--host", SERVER_HOST, "--port", str(port),
-         "--no-access-log", "--log-level", "warning"],
-        TEST_FOLDER, os.path.join(output_folder, server_module_name + ".log"),
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            server_module_name + ":app",
+            "--host",
+            SERVER_HOST,
+            "--port",
+            str(port),
+            "--no-access-log",
+            "--log-level",
+            "warning",
+        ],
+        TEST_FOLDER,
+        os.path.join(output_folder, server_module_name + ".log"),
     )
     wait_until_server_ready(port)
 
     monitor_thread, monitor_stop, sample_list = start_monitor([server_process.pid])
     monitor_start = time.time()
     warm_up_result_list, level_output_list = run_levels(
-        mode_name, port, warm_up_plan, level_plan_list, count_old_table_rows,
+        mode_name, port, warm_up_plan, level_plan_list, count_old_table_rows
     )
     stop_monitor(monitor_thread, monitor_stop)
     stop_process(server_process, server_log)
@@ -239,9 +307,15 @@ def run_db_mode(mode_name, server_module_name, port, warm_up_plan, level_plan_li
     check = {
         "ok_response_total": ok_total,
         "saved_in_db_total": saved_total,
-        "note": "Số dòng trong DB có thể lớn hơn số request OK: request bị timeout ở phía client vẫn có thể được server ghi xong sau đó.",
+        "note": "Số dòng trong DB có thể lớn hơn số request OK: request bị timeout ở phía "
+        "client vẫn có thể được server ghi xong sau đó.",
     }
-    return {"monitor_start": monitor_start, "levels": level_output_list, "samples": sample_list, "check": check}
+    return {
+        "monitor_start": monitor_start,
+        "levels": level_output_list,
+        "samples": sample_list,
+        "check": check,
+    }
 
 
 def count_ok(warm_up_result_list, level_output_list):
@@ -291,7 +365,9 @@ def wait_for_worker_finish():
 
         pending_file_count = 0
         for part_name in os.listdir(pending_folder):
-            pending_file_count = pending_file_count + len(os.listdir(os.path.join(pending_folder, part_name)))
+            pending_file_count = pending_file_count + len(
+                os.listdir(os.path.join(pending_folder, part_name))
+            )
 
         if queue_size == 0 and pending_file_count == 0:
             return time.time() - start_time
@@ -308,8 +384,10 @@ def verify_stream_scores(warm_up_result_list, level_output_list):
     for level_output in level_output_list:
         all_result_list.extend(level_output["result_list"])
 
-    # Có chống F5: cùng 1 user xem cùng 1 sự kiện trong VIEW_REPEAT_MINUTES phút chỉ tính lần xem điểm cao nhất.
-    # Cả phần stream của bài test chạy chưa tới 30 phút, nên điểm đúng = tổng (điểm xem cao nhất của mỗi sự kiện).
+    # Có chống F5: cùng 1 user xem cùng 1 sự kiện trong
+    # VIEW_REPEAT_MINUTES phút chỉ tính lần xem điểm cao nhất.
+    # Cả phần stream của bài test chạy chưa tới 30 phút,
+    # nên điểm đúng = tổng (điểm xem cao nhất của mỗi sự kiện).
     best_view_score_by_pair = {}
     for result in all_result_list:
         if result["status"] == "OK":
@@ -337,10 +415,15 @@ def verify_stream_scores(warm_up_result_list, level_output_list):
 
         expected_score = expected_score_by_user[user_id]
         if abs(worker_score - expected_score) > expected_score * 0.001 + 0.001:
-            wrong_user_list.append({"user_id": user_id, "expected": expected_score, "worker": worker_score})
+            wrong_user_list.append(
+                {"user_id": user_id, "expected": expected_score, "worker": worker_score}
+            )
 
-    return {"checked_user_count": len(expected_score_by_user), "wrong_user_count": len(wrong_user_list),
-            "wrong_user_example": wrong_user_list[:5]}
+    return {
+        "checked_user_count": len(expected_score_by_user),
+        "wrong_user_count": len(wrong_user_list),
+        "wrong_user_example": wrong_user_list[:5],
+    }
 
 
 def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
@@ -350,19 +433,39 @@ def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
         shutil.rmtree(RUN_DATA_FOLDER)
 
     server_process, server_log = start_process(
-        [sys.executable, "-m", "uvicorn", "main:app", "--host", SERVER_HOST, "--port", str(STREAM_SERVER_PORT),
-         "--no-access-log", "--log-level", "warning"],
-        AI_SERVICE_FOLDER, os.path.join(output_folder, "stream_server.log"),
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            SERVER_HOST,
+            "--port",
+            str(STREAM_SERVER_PORT),
+            "--no-access-log",
+            "--log-level",
+            "warning",
+        ],
+        AI_SERVICE_FOLDER,
+        os.path.join(output_folder, "stream_server.log"),
     )
     wait_until_server_ready(STREAM_SERVER_PORT)
     worker_process, worker_log = start_process(
-        [sys.executable, "worker.py"], AI_SERVICE_FOLDER, os.path.join(output_folder, "stream_worker.log"),
+        [sys.executable, "-m", "workers.worker"],
+        AI_SERVICE_FOLDER,
+        os.path.join(output_folder, "stream_worker.log"),
     )
 
-    monitor_thread, monitor_stop, sample_list = start_monitor([server_process.pid, worker_process.pid])
+    monitor_thread, monitor_stop, sample_list = start_monitor(
+        [server_process.pid, worker_process.pid]
+    )
     monitor_start = time.time()
     warm_up_result_list, level_output_list = run_levels(
-        "CÁCH MỚI - stream", STREAM_SERVER_PORT, warm_up_plan, level_plan_list, count_stream_logs_done,
+        "CÁCH MỚI - stream",
+        STREAM_SERVER_PORT,
+        warm_up_plan,
+        level_plan_list,
+        count_stream_logs_done,
     )
 
     print("[CÁCH MỚI - stream] chờ worker tính xong điểm ...")
@@ -373,12 +476,20 @@ def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
     check["ok_response_total"] = count_ok(warm_up_result_list, level_output_list)
     check["processed_log_total"] = count_stream_logs_done()
     check["worker_finish_seconds_after_load"] = round(finish_seconds, 2)
-    check["note"] = ("So điểm từng user chỉ chính xác tuyệt đối khi không có timeout: request bị timeout ở phía client "
-                     "vẫn có thể đã vào hàng đợi và được worker tính, khi đó điểm của worker sẽ lớn hơn điểm tự tính.")
+    check["note"] = (
+        "So điểm từng user chỉ chính xác tuyệt đối khi không có timeout: "
+        "request bị timeout ở phía client vẫn có thể đã vào hàng đợi và được worker tính, "
+        "khi đó điểm của worker sẽ lớn hơn điểm tự tính."
+    )
 
     stop_process(worker_process, worker_log)
     stop_process(server_process, server_log)
-    return {"monitor_start": monitor_start, "levels": level_output_list, "samples": sample_list, "check": check}
+    return {
+        "monitor_start": monitor_start,
+        "levels": level_output_list,
+        "samples": sample_list,
+        "check": check,
+    }
 
 
 def save_raw_csv(mode_name, mode_output, output_folder):
@@ -387,12 +498,31 @@ def save_raw_csv(mode_name, mode_output, output_folder):
     with open(file_path, "w", newline="", encoding="utf-8") as file:
         # hàm thư viện csv: tạo bộ ghi CSV
         writer = csv.writer(file)
-        writer.writerow(["request_per_second", "sent_at_seconds", "latency_ms", "client_lag_ms", "status", "user_id", "view_seconds"])
+        writer.writerow(
+            [
+                "request_per_second",
+                "sent_at_seconds",
+                "latency_ms",
+                "client_lag_ms",
+                "status",
+                "user_id",
+                "view_seconds",
+            ]
+        )
         for level_output in mode_output["levels"]:
             request_per_second = level_output["summary"]["request_per_second"]
             for result in level_output["result_list"]:
-                writer.writerow([request_per_second, round(result["sent_at"], 4), round(result["latency_seconds"] * 1000, 2),
-                                 round(result["client_lag_seconds"] * 1000, 2), result["status"], result["user_id"], result["view_seconds"]])
+                writer.writerow(
+                    [
+                        request_per_second,
+                        round(result["sent_at"], 4),
+                        round(result["latency_seconds"] * 1000, 2),
+                        round(result["client_lag_seconds"] * 1000, 2),
+                        result["status"],
+                        result["user_id"],
+                        result["view_seconds"],
+                    ]
+                )
 
 
 def save_sample_csv(mode_name, mode_output, output_folder):
@@ -400,10 +530,25 @@ def save_sample_csv(mode_name, mode_output, output_folder):
     file_path = os.path.join(output_folder, "resource_" + mode_name + ".csv")
     with open(file_path, "w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["seconds", "server_cpu_percent", "server_ram_mb", "machine_cpu_percent", "db_connection_count"])
+        writer.writerow(
+            [
+                "seconds",
+                "server_cpu_percent",
+                "server_ram_mb",
+                "machine_cpu_percent",
+                "db_connection_count",
+            ]
+        )
         for sample in mode_output["samples"]:
-            writer.writerow([round(sample["time"], 2), sample["server_cpu_percent"], round(sample["server_ram_mb"], 1),
-                             sample["machine_cpu_percent"], sample["db_connection_count"]])
+            writer.writerow(
+                [
+                    round(sample["time"], 2),
+                    sample["server_cpu_percent"],
+                    round(sample["server_ram_mb"], 1),
+                    sample["machine_cpu_percent"],
+                    sample["db_connection_count"],
+                ]
+            )
 
 
 def main():
@@ -415,19 +560,46 @@ def main():
     warm_up_plan, level_plan_list = make_all_plans()
 
     # --- Bước 2: chạy 3 cách với cùng dữ liệu ---
-    old_output = run_db_mode("CÁCH CŨ - ghi DB, mỗi log 1 kết nối mới", "old_db_server", OLD_SERVER_PORT,
-                             warm_up_plan, level_plan_list, output_folder)
+    old_output = run_db_mode(
+        "CÁCH CŨ - ghi DB, mỗi log 1 kết nối mới",
+        "old_db_server",
+        OLD_SERVER_PORT,
+        warm_up_plan,
+        level_plan_list,
+        output_folder,
+    )
     print()
-    old_pool_output = run_db_mode("CÁCH CŨ CÓ POOL - ghi DB, dùng lại kết nối", "old_db_pool_server", OLD_POOL_SERVER_PORT,
-                                  warm_up_plan, level_plan_list, output_folder)
+    old_pool_output = run_db_mode(
+        "CÁCH CŨ CÓ POOL - ghi DB, dùng lại kết nối",
+        "old_db_pool_server",
+        OLD_POOL_SERVER_PORT,
+        warm_up_plan,
+        level_plan_list,
+        output_folder,
+    )
     print()
     stream_output = run_stream_mode(warm_up_plan, level_plan_list, output_folder)
 
     # --- Bước 3: lưu số liệu, vẽ biểu đồ, viết báo cáo ---
     mode_list = [
-        {"key": "old_db", "label": "Cách cũ: ghi DB, mỗi log 1 kết nối mới", "color": "#d1495b", "output": old_output},
-        {"key": "old_db_pool", "label": "Cách cũ có pool: ghi DB, dùng lại kết nối", "color": "#edae49", "output": old_pool_output},
-        {"key": "stream", "label": "Cách mới: stream (hàng đợi RAM + worker)", "color": "#2e86ab", "output": stream_output},
+        {
+            "key": "old_db",
+            "label": "Cách cũ: ghi DB, mỗi log 1 kết nối mới",
+            "color": "#d1495b",
+            "output": old_output,
+        },
+        {
+            "key": "old_db_pool",
+            "label": "Cách cũ có pool: ghi DB, dùng lại kết nối",
+            "color": "#edae49",
+            "output": old_pool_output,
+        },
+        {
+            "key": "stream",
+            "label": "Cách mới: stream (hàng đợi RAM + worker)",
+            "color": "#2e86ab",
+            "output": stream_output,
+        },
     ]
     for mode in mode_list:
         save_raw_csv(mode["key"], mode["output"], output_folder)

@@ -3,14 +3,23 @@
 
 # thư viện: aiohttp - gửi rất nhiều request HTTP cùng lúc
 import aiohttp
+
 # thư viện chuẩn Python: asyncio - chạy nhiều việc cùng lúc trên 1 thread
 import asyncio
+
 # thư viện chuẩn Python: random - tạo dữ liệu giả
 import random
+
 # thư viện chuẩn Python: time - đồng hồ chính xác (perf_counter) để đo thời gian trả lời
 import time
+
 # từ file: test_config.py - số user, số sự kiện, thời gian chờ tối đa, số kết nối tối đa
-from test_config import NUMBER_OF_TEST_USER, NUMBER_OF_TEST_EVENT, REQUEST_TIMEOUT_SECONDS, MAX_OPEN_CONNECTIONS
+from test_config import (
+    NUMBER_OF_TEST_USER,
+    NUMBER_OF_TEST_EVENT,
+    REQUEST_TIMEOUT_SECONDS,
+    MAX_OPEN_CONNECTIONS,
+)
 
 
 def make_request_plan(request_per_second, seconds, random_generator):
@@ -33,12 +42,15 @@ def make_request_plan(request_per_second, seconds, random_generator):
 
 async def send_one_request(session, url, payload, scheduled_time, result_list):
     # Gửi 1 request và ghi lại kết quả.
-    # Thời gian trả lời tính từ LÚC LẼ RA PHẢI GỬI (theo lịch), nên nếu server chậm làm request phải xếp hàng
+    # Thời gian trả lời tính từ LÚC LẼ RA PHẢI GỬI (theo lịch),
+    # nên nếu server chậm làm request phải xếp hàng
     # thì thời gian xếp hàng cũng được tính (đúng với cảm nhận của user thật).
-    # Dùng time.perf_counter (chính xác tới micro giây). Không dùng đồng hồ của asyncio vì trên Windows nó chỉ chính xác khoảng 15 ms
+    # Dùng time.perf_counter (chính xác tới micro giây). Không dùng đồng hồ của asyncio vì trên
+    # Windows nó chỉ chính xác khoảng 15 ms
     # hàm thư viện time: lấy đồng hồ chính xác
     start_time = time.perf_counter()
-    client_lag = start_time - scheduled_time   # máy bắn tải gửi trễ so với lịch bao lâu (để biết máy bắn tải có bị quá tải không)
+    # máy bắn tải gửi trễ so với lịch bao lâu (để biết máy bắn tải có bị quá tải không)
+    client_lag = start_time - scheduled_time
 
     status = "OK"
     try:
@@ -56,15 +68,17 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
         status = "CONNECTION_ERROR"
 
     end_time = time.perf_counter()
-    result_list.append({
-        "user_id": payload["user_id"],
-        "event_id": payload["event_id"],
-        "view_seconds": payload["view_seconds"],
-        "sent_at": scheduled_time,
-        "latency_seconds": end_time - scheduled_time,
-        "client_lag_seconds": client_lag,
-        "status": status,
-    })
+    result_list.append(
+        {
+            "user_id": payload["user_id"],
+            "event_id": payload["event_id"],
+            "view_seconds": payload["view_seconds"],
+            "sent_at": scheduled_time,
+            "latency_seconds": end_time - scheduled_time,
+            "client_lag_seconds": client_lag,
+            "status": status,
+        }
+    )
 
 
 async def run_one_level_async(url, payload_list, request_per_second):
@@ -87,7 +101,9 @@ async def run_one_level_async(url, payload_list, request_per_second):
 
             # hàm thư viện asyncio: cho request chạy nền, không chờ nó trả lời
             one_task = asyncio.create_task(
-                send_one_request(session, url, payload_list[request_index], scheduled_time, result_list)
+                send_one_request(
+                    session, url, payload_list[request_index], scheduled_time, result_list
+                )
             )
             task_list.append(one_task)
 

@@ -5,7 +5,7 @@ Gồm 3 nhóm test độc lập, mỗi nhóm một thư mục, có README riêng
 | Thư mục | Kiểm chứng điều gì | Chạy |
 |---|---|---|
 | [`log_stream_performance/`](log_stream_performance/README.md) | **Hiệu năng ghi log user:** ghi thẳng vào DB (cách cũ, có và không có pool) bị timeout khi tải tăng, còn ghi kiểu stream vẫn trả lời nhanh và tính đúng điểm | `cd log_stream_performance; python run_e2e_test.py` (khoảng 10 phút) |
-| [`chat_security/`](chat_security/README.md) | **Bảo mật chatbot:** 21 câu SQL tấn công dưới vai 1 nhà tổ chức không đọc được dữ liệu người khác (Row Level Security), và luồng API chat với Gemini | Xem README (chạy trên bản sao DB) |
+| [`security/`](security/README.md) | **Bảo mật:** phân quyền API bằng JWT và key nội bộ (25 trường hợp: token giả, hết hạn, gửi log thay người khác, tự gửi "đã mua vé"...), 21 câu SQL tấn công chatbot (Row Level Security), luồng API chat với Gemini | `cd security; python test_api_auth.py`, phần chatbot xem README (chạy trên bản sao DB) |
 | [`embedding_models/`](embedding_models/README.md) | **Chất lượng embedding:** tìm kiếm bằng chữ (Recall@5, MRR, nDCG), so sánh model, gợi ý liên quan với người dùng giả lập | `cd embedding_models; python evaluate_search.py`, rồi `python test_related_personas.py` |
 
 Điều kiện chung: PostgreSQL đang chạy (mặc định `localhost:5433`, user `postgres`), DB `eventhub_db` có dữ liệu seed của backend.

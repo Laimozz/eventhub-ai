@@ -44,7 +44,7 @@ Hai server cách cũ chỉ dùng để so sánh, không dùng trong dự án.
 
 **Kiểm tra dữ liệu đúng hay sai**
 - Cách cũ: đếm số dòng thật sự có trong bảng log.
-- Cách mới: chờ worker xử lý hết, đếm số log trong các file lô đã xử lý, rồi **tự tính lại điểm của từng user** từ các request thành công (đúng công thức, kể cả luật chống F5) và so với file điểm worker đã tính (cho phép lệch 0.1%).
+- Cách mới: chờ worker xử lý hết, đếm số log trong các file lô đã xử lý, rồi **tự tính lại điểm của từng user** từ các request thành công (đúng công thức, kể cả luật chống F5) và so với điểm worker đã ghi vào bảng `user_event_scores` trong DB test (cho phép lệch 0.1%).
 
 **Môi trường test**
 - Test tự tạo database riêng **`eventhub_e2e_test`**, không đụng vào `eventhub_db`.
@@ -97,7 +97,35 @@ p95 theo từng giây ở mức 1500 req/s:
 1. **Ghi log thẳng vào DB như code cũ chỉ chịu được khoảng 20 log/giây.** Từ 200 log/giây gần như 100% bị timeout.
 2. **Dùng pool kết nối giúp nhiều, nhưng vẫn chạm trần khoảng 1350 log/giây.** Ở 1500 log/giây có 12.3% request bị timeout, và con số này sẽ tăng nếu tải kéo dài, vì hàng đợi không bao giờ giảm.
 3. **Cách stream chịu được 1500 log/giây với 100% thành công**, giới hạn đo được khoảng 1980 log/giây (cao hơn pool khoảng 47%). Lý do mang tính kiến trúc: hàm nhận log không phải chờ DB nên dùng được `async def`. Bên DB bắt buộc phải chờ `COMMIT` nên không làm vậy được.
-4. **Stream không dùng kết nối DB nào cho log user**, còn pool giữ 20 kết nối và ghi hơn 65 nghìn dòng vào DB chỉ trong vài phút test.
+4. **API nhận log của stream không dùng kết nối DB nào** (chỉ worker ghi điểm theo lô), còn pool giữ 20 kết nối và ghi hơn 65 nghìn dòng vào DB chỉ trong vài phút test.
+
+**Cập nhật 29/11/2026: thêm xác thực JWT cho `POST /log`.** Server cách mới giờ bắt mỗi request có JWT hợp lệ
+(như frontend thật, `user_id` lấy từ token). Máy bắn tải tạo sẵn 1 JWT cho mỗi user test (`e2e_test/jwt_test_helper.py`).
+Server cách cũ giữ nguyên, không kiểm tra gì, nên phần so sánh còn thiên vị cho cách cũ.
+
+| Lần chạy | Cách mới ở 1500 req/s |
+|---|---|
+| Chưa có JWT | 100%, p95 161 ms |
+| Có JWT, kiểm tra chữ ký mỗi request, đọc token bằng tham số `Cookie(...)` / `Header(...)` | **50%** (15018 timeout) |
+| Thêm bảng nhớ kết quả theo token (`lru_cache`) | **57%** |
+| Đọc token thẳng từ `request`, bỏ `response_model` riêng ở `/log` (đang dùng) | **100%**, p95 191 ms, điểm đúng 500/500 user |
+
+Đo riêng trong process (`httpx` gọi thẳng app): kiểm tra chữ ký HS256 khoảng 81 micro giây, tra bảng nhớ 0,5 micro giây;
+khai báo `Cookie(...)` + `Header(...)` làm tham số tốn thêm khoảng 55 micro giây mỗi request; `response_model` khoảng 25.
+Ở 1500 request/giây, mỗi 100 micro giây thêm vào là thêm 15% CPU của 1 nhân, đủ làm server quá tải.
+
+**Cập nhật 02/12/2026: điểm yêu thích chuyển từ file JSON sang PostgreSQL.** Worker vẫn đọc file lô như cũ,
+nhưng ghi điểm vào bảng `user_event_scores` và `user_score_states` (`ai_service/repositories/score_repository.py`).
+API `/log` vẫn không chạm DB, chỉ worker ghi DB, cứ `SCORE_SAVE_SECONDS` giây 1 lần.
+
+| Lần chạy | Cách mới ở 1500 req/s |
+|---|---|
+| Điểm lưu file JSON (trước đây) | 100%, p95 212 ms |
+| DB, mỗi lần ghi: đọc lại điểm mọi user, xóa rồi ghi lại toàn bộ khoảng 21 nghìn dòng | **35%**, CPU máy 100% |
+| DB, giữ điểm trên RAM, chỉ ghi dòng đã đổi (UPSERT), 1 giao dịch mỗi lần (đang dùng) | **100%, p95 67 ms**, điểm đúng 500/500 user |
+
+Bài học: cái làm cách stream nhanh là hàng đợi và gom lô, không phải file JSON.
+Ghi DB đúng cách (gom lô, chỉ ghi phần thay đổi) còn nhanh hơn ghi file.
 
 ## 5. Hạn chế và điều cần nói thật
 

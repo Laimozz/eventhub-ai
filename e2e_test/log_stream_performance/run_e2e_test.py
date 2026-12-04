@@ -4,7 +4,7 @@
 #   - Cách cũ         : old_db_server.py, mỗi log mở kết nối mới, INSERT + COMMIT vào PostgreSQL
 #   - Cách cũ có pool : old_db_pool_server.py, dùng lại kết nối nhưng vẫn INSERT + COMMIT từng log
 #   - Cách mới        : ai_service/main.py (hàng đợi RAM -> file lô)
-#                       + ai_service/workers/worker.py (tính điểm)
+#                       + ai_service/workers/worker.py (tính điểm, ghi điểm vào PostgreSQL theo lô)
 # Kết quả (số liệu, biểu đồ, báo cáo) nằm trong results/<thời gian chạy>/
 
 # thư viện: psycopg2 - tạo database và bảng test, đếm số dòng
@@ -27,9 +27,6 @@ import shutil
 
 # thư viện chuẩn Python: time - đo thời gian, ngủ
 import time
-
-# thư viện chuẩn Python: json - ghi kết quả ra file JSON
-import json
 
 # thư viện chuẩn Python: csv - ghi từng request ra file CSV
 import csv
@@ -57,8 +54,17 @@ from test_config import (
     RANDOM_SEED,
     WORKER_FINISH_TIMEOUT_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
+    NUMBER_OF_TEST_USER,
     get_db_config,
 )
+
+sys.path.insert(0, os.path.dirname(TEST_FOLDER))
+# từ file: e2e_test/jwt_test_helper.py - tạo khóa bí mật và JWT giả lập cho user test
+from jwt_test_helper import make_test_secret, make_test_token
+
+# Server cách mới bắt đăng nhập (JWT) như thật. Khóa và key riêng cho lần chạy này
+TEST_JWT_SECRET = make_test_secret()
+TEST_INTERNAL_KEY = "load-test-internal-key"
 
 # từ file: load_generator.py - tạo danh sách request, bắn tải 1 mức, tạo bộ sinh số ngẫu nhiên
 from load_generator import make_request_plan, run_one_level, make_random_generator
@@ -120,6 +126,29 @@ def count_old_table_rows():
     return row[0]
 
 
+def reset_score_tables():
+    # Xóa bảng điểm của lần chạy trước trong DB test (worker tự tạo lại lúc bật)
+    connection = psycopg2.connect(**get_db_config(TEST_DB_NAME))
+    with connection.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS user_event_scores, user_score_states")
+    connection.commit()
+    connection.close()
+
+
+def read_worker_score_by_user():
+    # Tổng điểm worker đã ghi vào DB của từng user: dict user_id -> tổng điểm
+    connection = psycopg2.connect(**get_db_config(TEST_DB_NAME))
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT user_id, SUM(score_value) FROM user_event_scores GROUP BY user_id")
+        row_list = cursor.fetchall()
+    connection.close()
+
+    score_by_user = {}
+    for row in row_list:
+        score_by_user[row[0]] = row[1]
+    return score_by_user
+
+
 def start_process(command_list, working_folder, log_file_path):
     # Bật 1 process (server hoặc worker), ghi output ra file log
     environment = dict(os.environ)
@@ -129,6 +158,13 @@ def start_process(command_list, working_folder, log_file_path):
     # Bài test này chỉ đo phần ghi log, nên tắt phần vector sự kiện
     # (nạp model embedding tốn CPU và RAM lúc khởi động)
     environment["EMBEDDING_ENABLED"] = "0"
+    # Tắt phần in từng log của worker (in hàng nghìn dòng mỗi giây làm worker chậm, sai kết quả đo)
+    environment["LOG_PRINT_ENABLED"] = "0"
+    # Khóa kiểm tra JWT và key nội bộ cho server cách mới (server cách cũ không dùng)
+    environment["JWT_SECRET"] = TEST_JWT_SECRET
+    environment["INTERNAL_API_KEY"] = TEST_INTERNAL_KEY
+    # Cách mới ghi điểm vào DB test, không đụng eventhub_db (server cách cũ không dùng biến này)
+    environment["DB_NAME"] = TEST_DB_NAME
 
     log_file = open(log_file_path, "w", encoding="utf-8")
     # hàm thư viện subprocess: chạy lệnh thành process riêng
@@ -223,13 +259,24 @@ def summarize_level(result_list, request_per_second):
     }
 
 
-def run_levels(mode_name, port, warm_up_plan, level_plan_list, after_level_function):
+def make_token_by_user():
+    # Mỗi user test 1 JWT (giống mỗi người dùng thật đang đăng nhập)
+    token_by_user = {}
+    for user_id in range(1, NUMBER_OF_TEST_USER + 1):
+        token_by_user[user_id] = make_test_token(TEST_JWT_SECRET, user_id)
+    return token_by_user
+
+
+def run_levels(
+    mode_name, port, warm_up_plan, level_plan_list, after_level_function, token_by_user=None
+):
     # Bắn hết các mức tải vào 1 server.
-    # after_level_function được gọi sau mỗi mức (để đếm dữ liệu đã lưu)
+    # after_level_function được gọi sau mỗi mức (để đếm dữ liệu đã lưu).
+    # token_by_user: JWT của từng user (server cách mới), None với server cách cũ
     url = "http://" + SERVER_HOST + ":" + str(port) + "/log"
 
     print("[" + mode_name + "] khởi động với", len(warm_up_plan), "request")
-    warm_up_result_list = run_one_level(url, warm_up_plan, WARM_UP_REQUEST_COUNT)
+    warm_up_result_list = run_one_level(url, warm_up_plan, WARM_UP_REQUEST_COUNT, token_by_user)
     time.sleep(PAUSE_BETWEEN_LEVEL_SECONDS)
 
     level_output_list = []
@@ -244,7 +291,9 @@ def run_levels(mode_name, port, warm_up_plan, level_plan_list, after_level_funct
         )
 
         level_start = time.time()
-        result_list = run_one_level(url, level_plan["payload_list"], request_per_second)
+        result_list = run_one_level(
+            url, level_plan["payload_list"], request_per_second, token_by_user
+        )
         level_end = time.time()
 
         # Nghỉ để server làm nốt request còn dở, rồi đếm dữ liệu đã lưu
@@ -361,7 +410,8 @@ def wait_for_worker_finish():
     start_time = time.time()
 
     while time.time() - start_time < WORKER_FINISH_TIMEOUT_SECONDS:
-        queue_size = requests.get(queue_url, timeout=5).json()["size"]
+        internal_header = {"X-Internal-Key": TEST_INTERNAL_KEY}
+        queue_size = requests.get(queue_url, headers=internal_header, timeout=5).json()["size"]
 
         pending_file_count = 0
         for part_name in os.listdir(pending_folder):
@@ -376,7 +426,7 @@ def wait_for_worker_finish():
 
 
 def verify_stream_scores(warm_up_result_list, level_output_list):
-    # Tự tính điểm đúng của từng user từ các request OK, rồi so với file điểm worker đã tính
+    # Tự tính điểm đúng của từng user từ các request OK, rồi so với điểm worker đã ghi vào DB
     # (điểm chỉ giảm theo ngày nên trong vài phút test gần như không đổi, cho phép lệch 0.1%)
 
     # --- Bước 1: tự tính điểm đúng ---
@@ -402,16 +452,11 @@ def verify_stream_scores(warm_up_result_list, level_output_list):
         old_score = expected_score_by_user.get(user_id, 0.0)
         expected_score_by_user[user_id] = old_score + best_view_score_by_pair[pair_key]
 
-    # --- Bước 2: đọc file điểm của worker, so từng user ---
+    # --- Bước 2: đọc điểm worker đã ghi vào DB, so từng user ---
+    worker_score_by_user = read_worker_score_by_user()
     wrong_user_list = []
     for user_id in expected_score_by_user:
-        file_path = os.path.join(RUN_DATA_FOLDER, "score", "user_" + str(user_id) + ".json")
-        worker_score = 0.0
-        if os.path.exists(file_path):
-            with open(file_path, "r", encoding="utf-8") as file:
-                user_data = json.load(file)
-            for event_key in user_data["scores"]:
-                worker_score = worker_score + user_data["scores"][event_key]["value"]
+        worker_score = worker_score_by_user.get(user_id, 0.0)
 
         expected_score = expected_score_by_user[user_id]
         if abs(worker_score - expected_score) > expected_score * 0.001 + 0.001:
@@ -427,10 +472,11 @@ def verify_stream_scores(warm_up_result_list, level_output_list):
 
 
 def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
-    # Cách mới: hàng đợi RAM -> file lô -> worker tính điểm
+    # Cách mới: hàng đợi RAM -> file lô -> worker tính điểm -> ghi điểm vào DB theo lô
     if os.path.exists(RUN_DATA_FOLDER):
         # hàm thư viện shutil: xóa dữ liệu của lần chạy trước
         shutil.rmtree(RUN_DATA_FOLDER)
+    reset_score_tables()
 
     server_process, server_log = start_process(
         [
@@ -466,6 +512,7 @@ def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
         warm_up_plan,
         level_plan_list,
         count_stream_logs_done,
+        make_token_by_user(),
     )
 
     print("[CÁCH MỚI - stream] chờ worker tính xong điểm ...")

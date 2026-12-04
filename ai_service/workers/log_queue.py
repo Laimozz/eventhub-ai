@@ -16,6 +16,9 @@ import json
 # từ file: config.py - số phần chia, thư mục pending, cỡ hàng đợi, cỡ lô, thời gian chờ
 from config import NUMBER_OF_PART, PENDING_FOLDER, QUEUE_MAX_SIZE, BATCH_SIZE, FLUSH_SECONDS
 
+# từ file: schemas/log_schema.py - cấu trúc 1 log (hành động, phiên gợi ý)
+from schemas.log_schema import ActionLog, ShowLog
+
 # Hàng đợi nằm trên RAM (hàm thư viện queue: tạo hàng đợi có giới hạn)
 log_queue = queue.Queue(maxsize=QUEUE_MAX_SIZE)
 
@@ -23,8 +26,9 @@ log_queue = queue.Queue(maxsize=QUEUE_MAX_SIZE)
 stop_event = threading.Event()
 
 
-def save_batch_to_files(batch_list):
-    # Nhận 1 lô log, chia theo user_id thành NUMBER_OF_PART phần, mỗi phần ghi 1 file
+def save_batch_to_files(batch_list: list[ActionLog | ShowLog]):
+    # Nhận 1 lô log, chia theo user_id thành NUMBER_OF_PART phần, mỗi phần ghi 1 file.
+    # Mỗi dòng trong file là 1 log dạng JSON (cấu trúc ở schemas/log_schema.py)
 
     # --- Bước 1: tạo sẵn các danh sách rỗng, mỗi danh sách là phần việc của 1 thread ---
     part_list = []

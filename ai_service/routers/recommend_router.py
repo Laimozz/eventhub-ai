@@ -1,8 +1,20 @@
 # Controller của gợi ý, tìm kiếm, nhận log hành vi user.
-# Chỉ kiểm tra đầu vào rồi gọi services. Khuôn dữ liệu vào/ra ở schemas/recommend_schema.py.
+# Chỉ kiểm tra quyền và đầu vào rồi gọi services.
+# Khuôn dữ liệu vào/ra ở schemas/recommend_schema.py, kiểm tra quyền ở routers/dependencies.py.
+#
+# Quyền của từng API:
+#   POST /log                  : user đã đăng nhập (JWT), chỉ gửi VIEW, user lấy từ JWT
+#   POST /internal/log         : chỉ backend (X-Internal-Key), gửi CHECKOUT / BUY
+#   GET  /recommend/interest   : user đã đăng nhập (JWT), gợi ý cho chính user đó
+#   GET  /recommend/related    : user đã đăng nhập (JWT)
+#   GET  /recommend/hot        : ai cũng xem được (có JWT thì ẩn sự kiện user đã mua / hay bỏ qua)
+#   GET  /recommend/similar/.. : ai cũng xem được
+#   GET  /search               : ai cũng xem được
+#   GET  /queue-size, /vector-status : chỉ backend (xem tình trạng hệ thống)
 
-# thư viện: fastapi - gom nhiều API vào 1 nhóm (APIRouter), báo lỗi HTTP (HTTPException)
-from fastapi import APIRouter, HTTPException
+# thư viện: fastapi - gom nhiều API vào 1 nhóm (APIRouter), báo lỗi HTTP (HTTPException),
+# chạy hàm kiểm tra quyền trước mỗi API (Depends)
+from fastapi import APIRouter, HTTPException, Depends
 
 # thư viện chuẩn Python: queue - dùng để bắt lỗi hàng đợi đầy (queue.Full)
 import queue
@@ -13,18 +25,25 @@ import time
 # thư viện chuẩn Python: uuid - tạo mã phiên gợi ý không bị trùng
 import uuid
 
-# từ file: config.py - số gợi ý mặc định, danh sách hành động hợp lệ
-from config import DEFAULT_TOP_K, ALLOWED_ACTION_LIST
+# từ file: config.py - số gợi ý mặc định, các hành động backend được gửi
+from config import DEFAULT_TOP_K, BACKEND_ACTION_LIST
+
+# từ file: routers/dependencies.py - kiểm tra quyền
+from routers.dependencies import get_current_user, get_optional_user, check_internal_key
 
 # từ file: schemas/recommend_schema.py - khuôn dữ liệu vào/ra
 from schemas.recommend_schema import (
-    LogInput,
+    ViewLogInput,
+    BackendLogInput,
     LogResponse,
     QueueSizeResponse,
     RecommendResponse,
     SearchResponse,
     VectorStatusResponse,
 )
+
+# từ file: schemas/log_schema.py - cấu trúc 1 log trong hàng đợi (hành động, phiên gợi ý)
+from schemas.log_schema import ActionLog, ShowLog
 
 # từ file: workers/log_queue.py - log_queue (hàng đợi RAM)
 from workers.log_queue import log_queue
@@ -45,7 +64,7 @@ from services.vector_sync_service import get_vector_status
 router = APIRouter()
 
 
-def add_log_to_queue(log_data):
+def add_log_to_queue(log_data: ActionLog | ShowLog):
     # Bỏ log vào hàng đợi RAM.
     # Trả về True nếu bỏ vào được, False nếu hàng đợi đầy
     try:
@@ -71,13 +90,13 @@ def create_session(user_id, event_list):
 
     # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi 32 ký tự
     session_id = uuid.uuid4().hex
-    log_data = {
-        "user_id": user_id,
-        "action": "SHOW",
-        "session_id": session_id,
-        "shown_event_ids": shown_event_id_list,
-        "time": time.time(),
-    }
+    log_data = ShowLog(
+        user_id=user_id,
+        action="SHOW",
+        session_id=session_id,
+        shown_event_ids=shown_event_id_list,
+        time=time.time(),
+    )
 
     # Hàng đợi đầy thì vẫn trả gợi ý cho user, chỉ là phiên này không được tính
     if add_log_to_queue(log_data) == False:
@@ -91,43 +110,60 @@ def make_recommend_response(user_id, event_list):
     return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
 
 
-@router.post("/log", response_model=LogResponse)
-async def receive_log(log_input: LogInput):
-    # Dùng async def (ngoại lệ của quy tắc "dùng def thường"):
-    # hàm này KHÔNG chờ gì cả (chỉ bỏ log vào hàng đợi RAM bằng put_nowait),
-    # nên chạy thẳng trên vòng lặp chính của server, không phải chuyển sang thread pool.
-    # Đo trên máy 8 nhân: khoảng 1980 log/giây, so với khoảng 1300 log/giây khi dùng def thường.
-    # Tuyệt đối không gọi DB hay đọc/ghi file trong hàm này, vì sẽ làm đứng cả server.
-
-    # --- Bước 1: kiểm tra dữ liệu ---
-    if log_input.user_id <= 0:
-        # Khách chưa đăng nhập thì không tính điểm
-        return {"status": "ignored"}
-    if log_input.action not in ALLOWED_ACTION_LIST:
-        raise HTTPException(status_code=400, detail="action không hợp lệ")
-
-    view_seconds = log_input.view_seconds
+def queue_one_log(user_id, action, event_id, view_seconds, session_id):
+    # Tạo 1 log (cấu trúc ActionLog trong schemas/log_schema.py), thêm thời gian nhận,
+    # bỏ vào hàng đợi RAM.
+    # Không ghi file hay DB ở đây nên trả lời rất nhanh
     if view_seconds < 0:
         view_seconds = 0
-
-    # --- Bước 2: đổi thành dict gọn, thêm thời gian nhận ---
-    log_data = {
-        "user_id": log_input.user_id,
-        "action": log_input.action,
-        "event_id": log_input.event_id,
-        "view_seconds": view_seconds,
-        "session_id": log_input.session_id,
-        "time": time.time(),
-    }
-
-    # --- Bước 3: bỏ vào hàng đợi RAM ---
-    # Không ghi file hay DB ở đây nên trả lời rất nhanh
+    log_data = ActionLog(
+        user_id=user_id,
+        action=action,
+        event_id=event_id,
+        view_seconds=view_seconds,
+        session_id=session_id,
+        time=time.time(),
+    )
     if add_log_to_queue(log_data) == False:
         raise HTTPException(status_code=503, detail="Hàng đợi đầy, thử lại sau")
     return {"status": "queued"}
 
 
-@router.get("/queue-size", response_model=QueueSizeResponse)
+# Không khai báo response_model ở /log (khuôn trả về vẫn là LogResponse):
+# kiểm tra khuôn trả về tốn thêm khoảng 25 micro giây mỗi request, /log là API được gọi nhiều nhất
+@router.post("/log")
+async def receive_view_log(log_input: ViewLogInput, user_id: int = Depends(get_current_user)):
+    # User xem trang chi tiết sự kiện (frontend gửi khi user rời trang).
+    # user_id lấy từ JWT (Depends), không lấy từ body: không ai gửi log thay người khác được.
+    #
+    # Dùng async def (ngoại lệ của quy tắc "dùng def thường"):
+    # hàm này KHÔNG chờ gì cả (chỉ bỏ log vào hàng đợi RAM bằng put_nowait),
+    # nên chạy thẳng trên vòng lặp chính của server, không phải chuyển sang thread pool.
+    # Đo trên máy 8 nhân: khoảng 1980 log/giây, so với khoảng 1300 log/giây khi dùng def thường.
+    # Tuyệt đối không gọi DB hay đọc/ghi file trong hàm này, vì sẽ làm đứng cả server.
+    return queue_one_log(
+        user_id, "VIEW", log_input.event_id, log_input.view_seconds, log_input.session_id
+    )
+
+
+@router.post(
+    "/internal/log", response_model=LogResponse, dependencies=[Depends(check_internal_key)]
+)
+async def receive_backend_log(log_input: BackendLogInput):
+    # Backend báo user đặt vé (CHECKOUT) hoặc mua vé thành công (BUY).
+    # Chỉ backend gọi được (X-Internal-Key), nên không ai tự gửi "đã mua vé" để gian lận điểm
+    if log_input.user_id <= 0:
+        raise HTTPException(status_code=400, detail="user_id không hợp lệ")
+    if log_input.action not in BACKEND_ACTION_LIST:
+        raise HTTPException(status_code=400, detail="action phải là CHECKOUT hoặc BUY")
+    return queue_one_log(
+        log_input.user_id, log_input.action, log_input.event_id, 0, log_input.session_id
+    )
+
+
+@router.get(
+    "/queue-size", response_model=QueueSizeResponse, dependencies=[Depends(check_internal_key)]
+)
 def get_queue_size():
     # Xem hiện có bao nhiêu log đang chờ trong RAM
     return {"size": log_queue.qsize()}
@@ -137,35 +173,27 @@ def get_queue_size():
 
 
 @router.get(
-    "/recommend/interest/{user_id}",
-    response_model=RecommendResponse,
-    response_model_exclude_none=True,
+    "/recommend/interest", response_model=RecommendResponse, response_model_exclude_none=True
 )
-def suggest_interested_events(user_id: int, top_k: int = DEFAULT_TOP_K):
-    # Phần 1: sự kiện user đang quan tâm (chưa kết thúc)
-    if user_id <= 0:
-        return {"user_id": user_id, "session_id": "", "event_list": []}
+def suggest_interested_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_current_user)):
+    # Phần 1: sự kiện user đang quan tâm (chưa kết thúc). Chỉ xem được của chính mình
     event_list = get_interested_events(user_id, top_k, time.time())
     return make_recommend_response(user_id, event_list)
 
 
 @router.get(
-    "/recommend/related/{user_id}",
-    response_model=RecommendResponse,
-    response_model_exclude_none=True,
+    "/recommend/related", response_model=RecommendResponse, response_model_exclude_none=True
 )
-def suggest_related_events(user_id: int, top_k: int = DEFAULT_TOP_K):
+def suggest_related_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_current_user)):
     # Phần 2: sự kiện liên quan tới sự kiện user đang quan tâm (chưa kết thúc)
-    if user_id <= 0:
-        return {"user_id": user_id, "session_id": "", "event_list": []}
     event_list = get_related_events(user_id, top_k, time.time())
     return make_recommend_response(user_id, event_list)
 
 
 @router.get("/recommend/hot", response_model=RecommendResponse, response_model_exclude_none=True)
-def suggest_hot_events(user_id: int = 0, top_k: int = DEFAULT_TOP_K):
+def suggest_hot_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_optional_user)):
     # Phần 3: sự kiện đang hot (vé đã bán / số ngày mở bán).
-    # Khách chưa đăng nhập cũng xem được
+    # Khách chưa đăng nhập cũng xem được (user_id = 0)
     event_list = get_hot_events(user_id, top_k, time.time())
     return make_recommend_response(user_id, event_list)
 
@@ -175,7 +203,9 @@ def suggest_hot_events(user_id: int = 0, top_k: int = DEFAULT_TOP_K):
     response_model=RecommendResponse,
     response_model_exclude_none=True,
 )
-def suggest_similar_events(event_id: int, user_id: int = 0, top_k: int = DEFAULT_TOP_K):
+def suggest_similar_events(
+    event_id: int, top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_optional_user)
+):
     # Sự kiện giống 1 sự kiện (mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
     # Chỉ dựa vào vector
     event_list = get_similar_events(event_id, top_k)
@@ -192,7 +222,11 @@ def search(q: str, top_k: int = 10):
     return {"query": q, "event_list": event_list}
 
 
-@router.get("/vector-status", response_model=VectorStatusResponse)
+@router.get(
+    "/vector-status",
+    response_model=VectorStatusResponse,
+    dependencies=[Depends(check_internal_key)],
+)
 def vector_status():
     # Đã có bao nhiêu sự kiện có vector,
     # còn bao nhiêu thư chưa đọc (sự kiện đang chờ tạo lại vector)

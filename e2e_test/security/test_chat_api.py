@@ -2,7 +2,7 @@
 # Kiểm tra: phân quyền API, câu hỏi bình thường, hỏi tiếp theo ngữ cảnh,
 # câu phải từ chối, câu phải hỏi lại, cuộn tin nhắn.
 #
-# Chạy (sau khi làm bước 1, 2 trong test_rls_attacks.py), trong thư mục e2e_test/chat_security:
+# Chạy (sau khi làm bước 1, 2 trong test_rls_attacks.py), trong thư mục e2e_test/security:
 #   đặt DB_NAME=eventhub_chat_test, chạy: python test_chat_api.py
 # Tốn khoảng 10 lần gọi Gemini.
 

@@ -8,8 +8,8 @@ Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
 
 ```
 Log user:  POST /log -> hàng đợi RAM -> thread ghi file (chia theo user_id) -> file .batch
-           -> workers/worker.py (NUMBER_OF_PART thread) -> cập nhật log_data/score/user_<id>.json
-Gợi ý:     GET /recommend/... -> đọc file điểm của user + đọc sự kiện/vé từ PostgreSQL
+           -> workers/worker.py (NUMBER_OF_PART thread) -> cập nhật bảng user_event_scores (PostgreSQL)
+Gợi ý:     GET /recommend/... -> đọc điểm của user + sự kiện/vé từ PostgreSQL
 Vector:    admin/nhà tổ chức sửa sự kiện -> trigger ghi event_ai_sync_logs (DB) -> thread trong API mã hóa lại
            đúng sự kiện đó -> ma trận vector trên RAM + file log_data/vectors/event_vectors.npz
 Tìm kiếm:  GET /search -> vector (embedding) + từ khóa (PostgreSQL full-text), gộp bằng RRF
@@ -39,12 +39,13 @@ ai_service/
 │   └── chat_schema.py              ChatInput, ChatResponse, MessagePageResponse, QuotaResponse...
 ├── services/                   NGHIỆP VỤ: ghép các bước
 │   ├── recommend_service.py        3 thành phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm lai (RRF)
-│   ├── score_service.py            công thức điểm yêu thích, phiên gợi ý, đọc/ghi file điểm
+│   ├── score_service.py            công thức điểm yêu thích, phiên gợi ý
 │   ├── vector_sync_service.py      đọc hộp thư event_ai_sync_logs, tạo lại vector sự kiện vừa sửa
 │   └── chat_service.py             luồng 1 câu hỏi chat: quota -> LLM -> kiểm tra SQL -> chạy SQL -> lưu tin nhắn
 ├── repositories/               TẦNG SQL: chỉ chứa câu truy vấn
 │   ├── base_db.py                  run_query, run_update, run_insert (tài khoản backend)
 │   ├── event_repository.py         sự kiện, vé, hộp thư vector
+│   ├── score_repository.py         bảng điểm yêu thích user_event_scores, user_score_states
 │   └── chat_repository.py          chạy SQL của AI (tài khoản ai_readonly), cuộc trò chuyện, tin nhắn, quota, log
 ├── ai/                         PHẦN AI
 │   ├── embedding.py                nạp model embedding, đổi chữ thành vector
@@ -54,7 +55,7 @@ ai_service/
 │   └── chat_prompt.md              prompt: mô tả bảng, luật, ví dụ
 ├── workers/                    CHẠY NỀN
 │   ├── log_queue.py                hàng đợi RAM, gom lô, ghi file
-│   └── worker.py                   NUMBER_OF_PART thread tính điểm từ file lô
+│   └── worker.py                   NUMBER_OF_PART thread tính điểm từ file lô, ghi điểm vào DB
 └── sql/
     └── chat_setup.sql              tài khoản chỉ đọc, Row Level Security, 4 bảng của chatbot
 ```
@@ -63,10 +64,10 @@ Công thức điểm: [docs/CONG_THUC_DIEM_YEU_THICH.md](docs/CONG_THUC_DIEM_YEU
 
 Embedding, gợi ý liên quan, tìm kiếm và số liệu đánh giá: [docs/EMBEDDING_VA_TIM_KIEM.md](docs/EMBEDDING_VA_TIM_KIEM.md)
 
-E2E test (2 nhóm, mỗi nhóm có README riêng): [e2e_test/README.md](e2e_test/README.md)
+E2E test (3 nhóm, mỗi nhóm có README riêng): [e2e_test/README.md](e2e_test/README.md)
 - Hiệu năng ghi log stream so với ghi thẳng DB: [e2e_test/log_stream_performance/](e2e_test/log_stream_performance/README.md)
 - Chất lượng embedding (tìm kiếm, gợi ý liên quan): [e2e_test/embedding_models/](e2e_test/embedding_models/README.md)
-- Bảo mật và luồng chatbot (chạy trên bản sao DB): [e2e_test/chat_security/](e2e_test/chat_security/)
+- Bảo mật (phân quyền API, JWT, chatbot với Row Level Security): [e2e_test/security/](e2e_test/security/README.md)
 
 ## Cách chạy (Windows)
 
@@ -87,29 +88,69 @@ Quy ước:
 - Chỉ đổi `NUMBER_OF_PART` khi thư mục `log_data/pending` đã trống.
 - Tắt API bằng Ctrl+C để không mất log còn trong RAM.
 
+**Xem log ở cửa sổ worker:** mỗi file lô mới, worker in từng log của từng user: lúc nào, làm gì (SHOW / VIEW / CHECKOUT / BUY),
+điểm sự kiện trước -> sau, chống F5 có cắt điểm không, phiên gợi ý nào bị đóng và card nào bị trừ bao nhiêu
+(`workers/log_printer.py`). Log tới cửa sổ worker chậm khoảng 2-3 giây (thời gian gom lô). 1 file lô in tối đa
+`LOG_PRINT_MAX_PER_BATCH` log. Khi đo tải thì tắt bằng `LOG_PRINT_ENABLED=0`.
+
 ## API
 
-### `POST /log`: ghi 1 hành động của user với 1 sự kiện
+### Phân quyền (kiểm tra ở `routers/dependencies.py`)
 
-```json
-{ "user_id": 5, "event_id": 34, "action": "VIEW", "view_seconds": 45, "session_id": "" }
+| Ai gọi | Cách xác thực | API |
+|---|---|---|
+| Người dùng đã đăng nhập (frontend) | JWT do backend cấp: cookie `access_token` (trình duyệt tự gửi) hoặc header `Authorization: Bearer <token>`. AI service kiểm tra chữ ký HS256, hạn dùng, issuer, audience bằng `JWT_SECRET` chung với backend. **`user_id` luôn lấy từ JWT**, không bao giờ lấy từ body hay URL | `POST /log`, `GET /recommend/interest`, `GET /recommend/related` |
+| Ai cũng được (có JWT thì cá nhân hóa) | Không bắt buộc | `GET /recommend/hot`, `GET /recommend/similar/{event_id}`, `GET /search` |
+| Chỉ backend Spring | Header `X-Internal-Key` (giống `INTERNAL_API_KEY` trong `.env`) | `POST /internal/log`, `GET /queue-size`, `GET /vector-status` |
+| Nhà tổ chức | JWT có `role = ORGANIZER` (frontend gọi thẳng), hoặc backend gọi thay với `X-Internal-Key` + `X-Organizer-Id` | `/chat/*` |
+
+AI service chỉ kiểm tra chữ ký JWT, không tra phiên đăng nhập trong DB (để `POST /log` nhanh):
+người vừa đăng xuất vẫn gửi được log tới khi token hết hạn (`JWT_ACCESS_TOKEN_TTL`, mặc định 15 phút).
+
+**Lưu ý cho frontend:** backend đặt cookie `access_token` với path `/api`, nên trình duyệt chỉ gửi cookie
+khi gọi đường dẫn bắt đầu bằng `/api`. Vì vậy phải proxy AI service vào `/api/ai-service/...` và bỏ tiền tố khi chuyển tiếp
+(không dùng `/api/ai/...` vì trùng với chatbot `/api/ai/chat` của backend).
+Ví dụ `vite.config.ts`:
+
+```ts
+'/api/ai-service': {
+  target: 'http://localhost:8000',
+  changeOrigin: true,
+  rewrite: (path) => path.replace(/^\/api\/ai-service/, ''),
+},
 ```
 
-- `action`:
-  - `VIEW`: frontend gửi khi user rời trang chi tiết sự kiện, kèm `view_seconds` (số giây đã xem).
-  - `CHECKOUT`: backend gửi khi tạo booking `PENDING` (user bắt đầu đặt vé).
-  - `BUY`: backend gửi **đúng 1 lần** khi booking chuyển sang `PAID`.
+(đặt trước dòng `'/api'`; khi deploy làm tương tự trên nginx). Frontend gọi `/api/ai-service/recommend/interest`,
+không cần tự gắn token.
+
+### `POST /log`: user xem trang chi tiết sự kiện (frontend gửi, cần JWT)
+
+```json
+{ "event_id": 34, "view_seconds": 45, "session_id": "" }
+```
+
+- Frontend gửi khi user rời trang chi tiết sự kiện, kèm `view_seconds` (số giây đã xem).
+- Không có `user_id`, không có `action`: luôn là `VIEW` của user trong JWT.
 - `session_id`: nếu user bấm vào từ card gợi ý thì gửi đúng `session_id` mà API gợi ý đã trả, còn lại để trống.
-- `user_id <= 0` (khách chưa đăng nhập) thì bị bỏ qua.
-- Hàng đợi đầy thì trả về 503.
+- Chưa đăng nhập hoặc token sai: 401. Hàng đợi đầy: 503.
+
+### `POST /internal/log`: đặt vé / mua vé (chỉ backend gửi, cần `X-Internal-Key`)
+
+```json
+{ "user_id": 5, "event_id": 34, "action": "BUY", "session_id": "" }
+```
+
+- `CHECKOUT`: backend gửi khi tạo booking `PENDING` (user bắt đầu đặt vé).
+- `BUY`: backend gửi **đúng 1 lần** khi booking chuyển sang `PAID`.
+- Frontend không gọi được API này, nên không ai tự gửi "đã mua vé" để gian lận điểm.
 
 ### 3 API gợi ý (tham số `top_k`, mặc định 6)
 
 | API | Nội dung |
 |---|---|
-| `GET /recommend/interest/{user_id}` | Sự kiện đang quan tâm (chưa kết thúc), kèm `interestScore` |
-| `GET /recommend/related/{user_id}` | Sự kiện liên quan tới sự kiện đang quan tâm (chưa kết thúc), kèm `relatedScore` |
-| `GET /recommend/hot?user_id=5` | Sự kiện hot = vé đã bán / số ngày mở bán (chưa kết thúc), kèm `soldTicketCount`, `hotScore`. `user_id` không bắt buộc |
+| `GET /recommend/interest` (cần JWT) | Sự kiện đang quan tâm (chưa kết thúc), kèm `interestScore` |
+| `GET /recommend/related` (cần JWT) | Sự kiện liên quan tới sự kiện đang quan tâm (chưa kết thúc), kèm `relatedScore` |
+| `GET /recommend/hot` | Sự kiện hot = vé đã bán / số ngày mở bán (chưa kết thúc), kèm `soldTicketCount`, `hotScore`. Có JWT thì ẩn sự kiện user đã mua / hay bỏ qua |
 
 Kết quả trả về:
 
@@ -123,17 +164,21 @@ Kết quả trả về:
 
 | API | Nội dung |
 |---|---|
-| `GET /recommend/similar/{event_id}?user_id=5` | Sự kiện giống 1 sự kiện theo vector (mục "Có thể bạn cũng thích"), kèm `similarity`. `user_id` không bắt buộc |
+| `GET /recommend/similar/{event_id}` | Sự kiện giống 1 sự kiện theo vector (mục "Có thể bạn cũng thích"), kèm `similarity` |
 | `GET /search?q=nhạc điện tử&top_k=10` | Tìm sự kiện chưa kết thúc bằng chữ, kèm `searchScore`, `vectorRank`, `keywordRank` |
+
+### Xem tình trạng hệ thống (chỉ backend)
+
+| API | Nội dung |
+|---|---|
+| `GET /queue-size` | Số log đang chờ trong RAM |
 | `GET /vector-status` | Số sự kiện đã có vector và số sự kiện đang chờ tạo lại vector |
-
-### `GET /queue-size`
-
-Xem số log đang chờ trong RAM.
 
 ### Chatbot AI cho nhà tổ chức (`/chat/*`)
 
-Chỉ backend Spring gọi được: backend kiểm tra JWT và role ORGANIZER, rồi gửi kèm header `X-Internal-Key` (giống `INTERNAL_API_KEY` trong `.env`) và `X-Organizer-Id` (lấy từ JWT).
+Chỉ nhà tổ chức gọi được, theo 1 trong 2 cách (`get_current_organizer` trong `routers/dependencies.py`):
+- **Frontend gọi thẳng** qua proxy `/api/ai-service/chat/...`: JWT (cookie `access_token`) phải hợp lệ và có `role = ORGANIZER`. Role khác bị 403. Id nhà tổ chức lấy từ JWT.
+- **Backend gọi thay**: header `X-Internal-Key` (giống `INTERNAL_API_KEY` trong `.env`) và `X-Organizer-Id`.
 
 | API | Việc làm |
 |---|---|
@@ -143,7 +188,7 @@ Chỉ backend Spring gọi được: backend kiểm tra JWT và role ORGANIZER, 
 | `GET /chat/quota` | Số token còn lại trong tháng |
 
 Chuẩn bị (1 lần):
-1. Copy `ai_service/.env.example` thành `ai_service/.env`, điền `GEMINI_API_KEY`, `AI_READONLY_DB_PASSWORD`, `INTERNAL_API_KEY`.
+1. Copy `ai_service/.env.example` thành `ai_service/.env`, điền `GEMINI_API_KEY`, `AI_READONLY_DB_PASSWORD`, `INTERNAL_API_KEY`, `JWT_SECRET`.
 2. `cd ai_service` rồi `python setup_chat_db.py`: tạo tài khoản `ai_readonly`, bật Row Level Security, tạo 4 bảng `ai_plans`, `organizer_ai_subscriptions`, `ai_usage`, `ai_query_logs`.
 
-Bảo mật: câu SQL do AI viết chỉ chạy bằng tài khoản `ai_readonly` (chỉ đọc, chỉ thấy dữ liệu của nhà tổ chức đang hỏi nhờ Row Level Security, không đọc được email/số điện thoại/token). Kiểm tra bằng 21 câu tấn công: `e2e_test/chat_security/test_rls_attacks.py`.
+Bảo mật: câu SQL do AI viết chỉ chạy bằng tài khoản `ai_readonly` (chỉ đọc, chỉ thấy dữ liệu của nhà tổ chức đang hỏi nhờ Row Level Security, không đọc được email/số điện thoại/token). Kiểm tra bằng 21 câu tấn công: `e2e_test/security/test_rls_attacks.py`.

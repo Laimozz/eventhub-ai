@@ -7,7 +7,7 @@
 #                              lai thêm từ khóa, gộp bằng RRF
 #
 # Các hàm dùng chung:
-#   get_top_k_favorite_events : top_k sự kiện user thích nhất (đọc file điểm do worker tính)
+#   get_top_k_favorite_events : top_k sự kiện user thích nhất (bảng user_event_scores)
 #   get_event_ids_to_hide     : sự kiện không nên gợi ý cho user (đã mua, hay bỏ qua...)
 #   keep_top_not_ended_events : từ danh sách đã xếp hạng, giữ top_k sự kiện chưa kết thúc,
 #                               lấy thông tin để hiển thị
@@ -47,7 +47,7 @@ from ai.vector_store import get_event_vector, find_nearest_events
 # từ file: ai/embedding.py - đổi chữ thành vector
 from ai.embedding import convert_text_to_vector
 
-# Lấy tối đa bấy nhiêu sự kiện từ file điểm để hỏi DB (tránh câu truy vấn quá dài)
+# Lấy tối đa bấy nhiêu sự kiện từ bảng điểm để hỏi thông tin sự kiện (tránh câu truy vấn quá dài)
 MAX_EVENT_TO_CHECK = 200
 
 
@@ -80,8 +80,8 @@ def find_events_near_text(text, top_n):
 def get_top_k_favorite_events(user_id, top_k, now_time):
     # Lấy top_k sự kiện user thích nhất.
     # Trả về list [{"event_id": ..., "weight": ...}], thích nhất đứng trước.
-    # Điểm yêu thích nằm trong file điểm của user
-    # (worker tính từ log, xem services/score_service.py), không nằm trong DB.
+    # Điểm yêu thích nằm trong bảng user_event_scores
+    # (worker tính từ log, xem services/score_service.py).
     # Sự kiện được coi là "thích":
     #   - mới mua trong BUY_MEMORY_DAYS ngày: weight = 1 (dù điểm đã giảm theo thời gian)
     #   - điểm >= MIN_INTEREST_SCORE        : weight = điểm / điểm cao nhất

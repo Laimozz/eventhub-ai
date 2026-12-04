@@ -8,16 +8,14 @@
 #   X-Organizer-Id : id nhà tổ chức, lấy từ JWT (không lấy từ người dùng)
 
 # thư viện: fastapi - gom nhiều API vào 1 nhóm (APIRouter), báo lỗi HTTP (HTTPException),
-# đọc header (Header), chạy hàm kiểm tra quyền trước mỗi API (Depends)
-from fastapi import APIRouter, HTTPException, Header, Depends
+# chạy hàm kiểm tra quyền trước mỗi API (Depends)
+from fastapi import APIRouter, HTTPException, Depends
 
-# từ file: config.py - key nội bộ với backend, model LLM, độ dài câu hỏi tối đa
-from config import (
-    INTERNAL_API_KEY,
-    LLM_DEFAULT_MODEL,
-    ALLOWED_LLM_MODEL_LIST,
-    CHAT_MAX_QUESTION_LENGTH,
-)
+# từ file: routers/dependencies.py - kiểm tra quyền (backend gọi thay cho 1 nhà tổ chức)
+from routers.dependencies import get_current_organizer
+
+# từ file: config.py - model LLM, độ dài câu hỏi tối đa
+from config import LLM_DEFAULT_MODEL, ALLOWED_LLM_MODEL_LIST, CHAT_MAX_QUESTION_LENGTH
 
 # từ file: schemas/chat_schema.py - khuôn dữ liệu vào/ra
 from schemas.chat_schema import (
@@ -38,17 +36,6 @@ from services.chat_service import (
 
 # hàm thư viện fastapi: tạo nhóm API, main.py gắn nhóm này vào app
 router = APIRouter()
-
-
-def get_current_organizer(x_internal_key: str = Header(""), x_organizer_id: int = Header(0)):
-    # Chạy trước mọi API chat (qua Depends).
-    # Chỉ backend (biết INTERNAL_API_KEY) mới gọi được.
-    # Trả về id nhà tổ chức để API dùng
-    if INTERNAL_API_KEY == "":
-        raise HTTPException(status_code=401, detail="Không có quyền gọi API này")
-    if x_internal_key != INTERNAL_API_KEY or x_organizer_id <= 0:
-        raise HTTPException(status_code=401, detail="Không có quyền gọi API này")
-    return x_organizer_id
 
 
 @router.post("/chat", response_model=ChatResponse)

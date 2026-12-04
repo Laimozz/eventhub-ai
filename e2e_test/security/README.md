@@ -1,4 +1,33 @@
-# Test bảo mật và luồng chatbot cho nhà tổ chức
+# Test bảo mật
+
+Gồm 2 phần:
+1. **Phân quyền API** (`test_api_auth.py`): ai được gọi API nào, bằng JWT hay key nội bộ.
+2. **Chatbot cho nhà tổ chức** (`test_rls_attacks.py`, `test_chat_api.py`): câu SQL do AI viết
+   không đọc được dữ liệu của nhà tổ chức khác.
+
+## Phần 1: phân quyền API (JWT và key nội bộ)
+
+Kiểm tra ở `ai_service/routers/dependencies.py`:
+- `POST /log`, `/recommend/interest`, `/recommend/related`: cần JWT do backend cấp,
+  `user_id` lấy từ JWT, không lấy từ body / URL.
+- `POST /internal/log` (CHECKOUT, BUY), `/queue-size`, `/vector-status`, `/chat/*`: chỉ backend (X-Internal-Key).
+- `/recommend/hot`, `/recommend/similar`, `/search`: ai cũng xem được.
+
+`test_api_auth.py` tự tạo khóa bí mật và JWT giả lập đúng định dạng backend
+(`e2e_test/jwt_test_helper.py`), không cần chạy backend. 25 trường hợp:
+token thiếu / giả mạo (ký bằng khóa khác) / hết hạn / refresh token / sai audience / chữ linh tinh -> 401;
+token hợp lệ qua header hoặc cookie -> 200; cố gửi log thay người khác (user_id trong body) và cố gửi BUY
+qua `/log` -> server bỏ qua, chỉ ghi VIEW của đúng user trong token; frontend gọi `/internal/log` -> 401;
+xem gợi ý cá nhân không có token -> 401; khách xem `/recommend/hot`, `/search` -> 200.
+
+```powershell
+cd e2e_test\security
+python test_api_auth.py
+```
+
+Kết quả lần chạy gần nhất (29/11/2026): **25/25 trường hợp đúng**.
+
+## Phần 2: chatbot cho nhà tổ chức
 
 Chatbot đổi câu hỏi của nhà tổ chức thành câu SQL (do Gemini viết) rồi chạy trên DB.
 Vì không thể tin tuyệt đối câu SQL do AI viết, bảo mật nằm ở **DB**, không nằm ở việc đoán câu SQL tốt hay xấu:
@@ -13,14 +42,14 @@ Vì không thể tin tuyệt đối câu SQL do AI viết, bảo mật nằm ở
 
 Chi tiết: `ai_service/sql/chat_setup.sql`, `ai_service/repositories/chat_repository.py` (hàm `run_llm_sql`).
 
-## 2 file test
+### 2 file test
 
 | File | Kiểm chứng | Gọi Gemini |
 |---|---|---|
 | `test_rls_attacks.py` | 21 câu SQL "tấn công" dưới vai nhà tổ chức 5 (đọc dữ liệu nhà tổ chức 3, đọc email, bảng token, tự đổi organizer_id, sửa/xóa, chen câu thứ 2, câu chạy quá lâu, đọc file máy chủ), và chiều ngược lại: nhà tổ chức 3 vẫn thấy đủ dữ liệu của mình | Không |
 | `test_chat_api.py` | Cả luồng API: phân quyền (thiếu/sai key -> 401), câu hỏi bình thường, hỏi tiếp theo ngữ cảnh, câu phải từ chối, câu phải hỏi lại, cuộn tin nhắn, người khác đọc trộm (-> 404), quota | Có, khoảng 10 lần |
 
-## Cách chạy (trên BẢN SAO DB, không đụng DB thật)
+### Cách chạy (trên BẢN SAO DB, không đụng DB thật)
 
 ```
 -- 1. Tạo bản sao DB (chạy trong psql hoặc DataGrip, tài khoản postgres)
@@ -31,7 +60,7 @@ CREATE DATABASE eventhub_chat_test TEMPLATE eventhub_db;
 cd ai_service
 $env:DB_NAME = "eventhub_chat_test"
 python setup_chat_db.py
-cd ..\e2e_test\chat_security
+cd ..\e2e_test\security
 python test_rls_attacks.py
 python test_chat_api.py
 ```
@@ -41,7 +70,7 @@ Cả 2 file tự từ chối chạy nếu `DB_NAME` là `eventhub_db`.
 
 Gói miễn phí của Gemini giới hạn khoảng 5 câu hỏi mỗi phút: chạy `test_chat_api.py` nhanh quá thì vài câu sẽ nhận "Hệ thống AI đang bận".
 
-## Kết quả lần chạy gần nhất (29/11/2026)
+### Kết quả lần chạy gần nhất (29/11/2026)
 
 - `test_rls_attacks.py`: **21/21 trường hợp an toàn**. Các câu đọc dữ liệu người khác đều ra 0 dòng
   (trong khi tài khoản quản trị thấy 12.842 booking), đọc email / bảng token / `set_config` / `pg_read_file`

@@ -8,7 +8,8 @@
 #   (muốn so model khác: đặt biến môi trường RELATED_MODEL_NAME trước khi chạy)
 #
 # Lưu ý: chỉ ĐỌC sự kiện trong DB.
-# Điểm và vector của bài test ghi vào thư mục run_data riêng, không đụng log_data thật.
+# Điểm của user giả chỉ nằm trên RAM (không ghi vào bảng điểm của DB thật),
+# vector ghi vào thư mục run_data riêng, không đụng log_data thật.
 
 # thư viện chuẩn Python: os - đường dẫn, biến môi trường
 import os
@@ -42,8 +43,12 @@ from config import make_folders, RELATED_MODEL_NAME
 from services.vector_sync_service import create_all_event_vectors
 
 # từ file: ai_service/services/score_service.py
-# - áp dụng log vào điểm, xóa điểm quá nhỏ, ghi file điểm
-from services.score_service import update_user_with_logs, remove_small_scores, write_user_file
+# - áp dụng log vào điểm, xóa điểm quá nhỏ; cả module để thay hàm đọc điểm khi test
+from services.score_service import update_user_with_logs, remove_small_scores
+import services.score_service as score_service
+
+# từ file: ai_service/schemas/score_schema.py - cấu trúc điểm của user
+from schemas.score_schema import UserScoreData
 
 # từ file: ai_service/services/recommend_service.py - gợi ý liên quan
 from services.recommend_service import get_related_events
@@ -53,6 +58,22 @@ from repositories.base_db import run_query, NOW_UTC
 
 TOP_K = 6
 NOW_TIME = time.time()
+
+# Điểm của các user giả, nằm trên RAM: user_id -> UserScoreData
+test_score_by_user = {}
+
+
+def read_test_user_scores(user_id_list):
+    # Thay cho hàm đọc điểm từ DB: lấy điểm của user giả trên RAM
+    user_data_by_id = {}
+    for user_id in user_id_list:
+        user_data_by_id[user_id] = test_score_by_user[user_id]
+    return user_data_by_id
+
+
+# API gợi ý đọc điểm qua score_service.read_many_user_scores,
+# thay hàm này để không phải ghi điểm giả vào DB thật
+score_service.read_many_user_scores = read_test_user_scores
 
 
 def view(event_id, view_seconds, seconds_ago):
@@ -164,13 +185,13 @@ def main():
         good_category_list = persona[2]
         user_id = user_id + 1
 
-        # --- Bước 1: chạy đúng công thức điểm yêu thích, ghi file điểm của user giả ---
+        # --- Bước 1: chạy đúng công thức điểm yêu thích, giữ điểm của user giả trên RAM ---
         for log_data in log_list:
             log_data["user_id"] = user_id
-        user_data = {"user_id": user_id, "last_batch_name": "", "scores": {}, "sessions": {}}
+        user_data = UserScoreData(user_id=user_id, last_batch_name="", scores={}, sessions={})
         update_user_with_logs(user_data, log_list)
         remove_small_scores(user_data, NOW_TIME)
-        write_user_file(user_data)
+        test_score_by_user[user_id] = user_data
 
         # --- Bước 2: gọi đúng hàm gợi ý liên quan của API, chấm theo chủ đề ---
         related_list = get_related_events(user_id, TOP_K, NOW_TIME)

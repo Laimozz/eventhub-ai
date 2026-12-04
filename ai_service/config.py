@@ -18,7 +18,6 @@ BASE_FOLDER = os.getenv("LOG_DATA_FOLDER", "log_data")
 PENDING_FOLDER = os.path.join(BASE_FOLDER, "pending")  # file lô đang chờ xử lý
 # file lô đã xử lý xong (giữ lại để xem lại log gốc)
 DONE_FOLDER = os.path.join(BASE_FOLDER, "done")
-SCORE_FOLDER = os.path.join(BASE_FOLDER, "score")  # mỗi user 1 file điểm: user_<id>.json
 
 # ====== HÀNG ĐỢI RAM ======
 QUEUE_MAX_SIZE = 10000  # đầy thì API trả lỗi 503, tránh tràn RAM
@@ -27,11 +26,27 @@ FLUSH_SECONDS = 2  # hoặc sau 2 giây (nếu có log chờ) thì ghi file
 
 # ====== WORKER ======
 WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
-# Worker tính điểm trên RAM, cứ SCORE_SAVE_SECONDS giây mới ghi file điểm 1 lần (mỗi user 1 file).
-# Số càng lớn thì càng ít ghi file (nhẹ máy) nhưng API gợi ý thấy điểm mới chậm hơn bấy nhiêu giây.
+# Worker tính điểm trên RAM, cứ SCORE_SAVE_SECONDS giây mới ghi điểm vào DB 1 lần
+# (gom mọi user vừa đổi điểm vào 1 giao dịch).
+# Số càng lớn thì càng ít ghi DB (nhẹ máy) nhưng API gợi ý thấy điểm mới chậm hơn bấy nhiêu giây.
 SCORE_SAVE_SECONDS = 3
+SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dòng
+# Mỗi thread worker giữ điểm của các user đã đọc trên RAM (không phải đọc lại DB mỗi lần).
+# Quá bấy nhiêu user thì xóa bớt RAM, lần sau đọc lại từ DB.
+USER_CACHE_MAX_SIZE = 20000
 
-# ====== DATABASE (chỉ ĐỌC sự kiện và vé, KHÔNG ghi log user vào DB) ======
+# ====== IN LOG RA MÀN HÌNH WORKER (để trình bày, giải thích cách tính điểm) ======
+# Mỗi log mới được in: user nào, làm gì, điểm sự kiện trước -> sau, phiên nào bị đóng, card nào bị trừ.
+# Tắt khi đo tải (LOG_PRINT_ENABLED=0): in hàng nghìn dòng mỗi giây làm worker chậm hẳn
+LOG_PRINT_ENABLED = os.getenv("LOG_PRINT_ENABLED", "1") == "1"
+# 1 file lô in tối đa bấy nhiêu log, phần còn lại vẫn tính điểm bình thường nhưng không in
+LOG_PRINT_MAX_PER_BATCH = 30
+# Cuối mỗi user in bấy nhiêu sự kiện có điểm cao nhất
+LOG_PRINT_TOP_EVENTS = 5
+
+# ====== DATABASE ======
+# Đọc sự kiện và vé. Ghi điểm yêu thích đã tổng hợp (bảng user_event_scores, user_score_states).
+# Log thô của user KHÔNG ghi vào DB, chỉ nằm trong file lô.
 DB_CONFIG = {
     "host": os.getenv("DB_HOST", "localhost"),
     "port": int(os.getenv("DB_PORT", "5433")),
@@ -153,6 +168,24 @@ HOT_MIN_DAYS = 1.0
 #   CHECKOUT : bắt đầu đặt vé (backend gửi khi tạo booking PENDING)
 #   BUY      : mua vé thành công (backend gửi 1 lần khi booking chuyển sang PAID)
 ALLOWED_ACTION_LIST = ["VIEW", "CHECKOUT", "BUY"]
+# Ai được gửi hành động nào:
+#   VIEW              : frontend gửi thẳng lên POST /log, user lấy từ JWT
+#   CHECKOUT, BUY     : chỉ backend gửi lên POST /internal/log (kèm X-Internal-Key),
+#                       để không ai giả "đã mua vé"
+BACKEND_ACTION_LIST = ["CHECKOUT", "BUY"]
+
+# ====== XÁC THỰC (JWT do backend Spring cấp, xem JwtService.java) ======
+# Khóa bí mật dùng chung với backend (biến JWT_SECRET của backend, dạng Base64).
+# AI service chỉ dùng để KIỂM TRA chữ ký, không tạo token
+JWT_SECRET = os.getenv("JWT_SECRET", "")
+JWT_ISSUER = "eventhub"  # giống ISSUER trong JwtService.java
+JWT_AUDIENCE = "eventhub-api"  # giống AUDIENCE trong JwtService.java
+# Backend đặt access token trong cookie httpOnly tên này (AuthCookies.java, path "/api").
+# Trình duyệt chỉ gửi cookie khi gọi đường dẫn bắt đầu bằng /api,
+# nên frontend phải proxy AI service vào /api/ai-service/... (xem README)
+ACCESS_TOKEN_COOKIE_NAME = "access_token"
+# Nhớ kết quả kiểm tra của bấy nhiêu token gần nhất (mỗi token chỉ tính chữ ký 1 lần)
+JWT_CACHE_SIZE = 10000
 
 # ====== CHATBOT AI CHO NHÀ TỔ CHỨC (câu hỏi -> LLM viết SQL -> chạy SQL) ======
 # Tài khoản DB riêng để chạy câu SQL do AI viết: chỉ đọc,
@@ -168,8 +201,8 @@ AI_READONLY_DB_CONFIG = {
 LLM_SQL_TIMEOUT_MS = 3000  # câu SQL chạy quá 3 giây thì DB tự hủy
 LLM_SQL_MAX_ROWS = 200  # chỉ lấy tối đa 200 dòng kết quả
 
-# Chỉ backend Spring mới được gọi API chat: backend gửi kèm key này
-# (header X-Internal-Key), giữ cùng giá trị ở 2 bên
+# Các API chỉ backend Spring được gọi (chat, /internal/log, xem tình trạng hệ thống):
+# backend gửi kèm key này (header X-Internal-Key), giữ cùng giá trị ở 2 bên
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
 
 # Model LLM (Gemini). API key đặt ở GEMINI_API_KEY trong .env, thư viện google-genai tự đọc
@@ -195,7 +228,7 @@ CHAT_PROMPT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai"
 
 
 def make_folders():
-    # Tạo thư mục part_0, part_1, ... cho cả pending và done, và thư mục score
+    # Tạo thư mục part_0, part_1, ... cho cả pending và done, và thư mục vectors
     for part_number in range(NUMBER_OF_PART):
         pending_part_folder = os.path.join(PENDING_FOLDER, "part_" + str(part_number))
         done_part_folder = os.path.join(DONE_FOLDER, "part_" + str(part_number))
@@ -204,6 +237,5 @@ def make_folders():
         os.makedirs(pending_part_folder, exist_ok=True)
         os.makedirs(done_part_folder, exist_ok=True)
 
-    # hàm thư viện os: tạo thư mục score và vectors, đã có rồi thì bỏ qua
-    os.makedirs(SCORE_FOLDER, exist_ok=True)
+    # hàm thư viện os: tạo thư mục vectors, đã có rồi thì bỏ qua
     os.makedirs(VECTOR_FOLDER, exist_ok=True)

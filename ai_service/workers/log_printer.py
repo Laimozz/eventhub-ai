@@ -1,0 +1,295 @@
+# In log ra màn hình worker cho dễ đọc khi trình bày: mỗi log mới hiện 1 dòng
+# "lúc nào, user nào, làm gì", kèm điểm sự kiện trước -> sau và lý do.
+#
+# Ví dụ 1 file lô in ra (rút gọn):
+#
+#   ══════ LOG MỚI · batch_1764393600123456789.batch · 5 log · 1 user ══════
+#   ┌─ User 5 · 5 log
+#   │ 29/11 12:20:00  SHOW      Gợi ý 3 card: 12, 34, 7 -> mở phiên 634a348e (hết hạn 29/11 12:50:00)
+#   │ 29/11 12:20:10  VIEW      Sự kiện 12 · xem 5s -> 1.08 điểm, lần xem đầu trong 30 phút
+#   │                           bấm từ card #1 của phiên 634a348e -> card này không bị trừ điểm
+#   │                           điểm sự kiện 12: 0.00 -> 1.08 (+1.08)
+#   │ 29/11 12:21:00  VIEW      Sự kiện 12 · xem 120s -> 3.00 điểm, lần tốt nhất trước đó 1.08
+#   │                           -> chỉ cộng phần chênh (chống F5)
+#   │                           ...
+#   │ 29/11 12:30:00  BUY       Sự kiện 34 · mua vé thành công -> +10.00, đánh dấu đã mua
+#   │                           điểm sự kiện 34: 4.00 -> 14.00 (+10.00)
+#   │ 29/11 12:53:20  VIEW      Sự kiện 99 · xem 2s -> 0.20 điểm (dưới 3s, coi như bấm nhầm)
+#   │                           ⏱ đóng phiên 634a348e (quá 30 phút), trừ card không được bấm:
+#   │                              card #3 · sự kiện 7: -0.30 / log2(4) = -0.15
+#   │                           điểm sự kiện 99: 0.00 -> 0.20 (+0.20)
+#   └─ Điểm cao nhất: #34 14.00 (đã mua) · #12 3.00 · #99 0.20 · #7 -0.15
+#
+# Không sửa cách tính điểm: vẫn gọi update_user_with_logs (services/score_service.py),
+# chỉ gọi từng log một rồi so điểm trước / sau. Kết quả giống hệt gọi cả danh sách 1 lần,
+# vì update_user_with_logs xử lý lần lượt từng log và mọi trạng thái đều nằm trong user_data.
+
+# thư viện chuẩn Python: math - log2 để in công thức trừ điểm card bị bỏ qua
+import math
+
+# thư viện chuẩn Python: threading - khóa in (nhiều thread worker in cùng lúc không bị lẫn dòng)
+import threading
+
+# thư viện chuẩn Python: time - đổi thời gian log thành giờ:phút:giây
+import time
+
+# từ file: config.py - các con số của công thức điểm, số sự kiện in ở cuối mỗi user
+from config import (
+    MISCLICK_SECONDS,
+    VIEW_REPEAT_MINUTES,
+    CHECKOUT_SCORE,
+    BUY_SCORE,
+    SESSION_CLOSE_MINUTES,
+    SKIP_MINUS_SCORE,
+    LOG_PRINT_TOP_EVENTS,
+)
+
+# từ file: schemas/log_schema.py, schemas/score_schema.py - cấu trúc 1 log, cấu trúc điểm user
+from schemas.log_schema import ActionLog, ShowLog
+from schemas.score_schema import UserScoreData
+
+# từ file: services/score_service.py - tính điểm từ log, giảm điểm theo ngày, điểm 1 lần xem
+from services.score_service import update_user_with_logs, reduce_score_by_time, get_view_score
+
+# Các thread worker dùng chung 1 khóa: thread nào in thì in trọn khối của mình rồi mới tới thread khác
+print_lock = threading.Lock()
+
+# Lề của các dòng giải thích (thẳng cột với chữ sau tên hành động)
+DETAIL_INDENT = "│" + " " * 27
+
+
+def format_clock(log_time: float) -> str:
+    # Nhận: thời gian (giây tính từ 1970). Trả về: chuỗi "ngày/tháng giờ:phút:giây" theo giờ máy
+    return time.strftime("%d/%m %H:%M:%S", time.localtime(log_time))
+
+
+def format_session(session_id: str) -> str:
+    # Mã phiên dài 32 ký tự, chỉ in 8 ký tự đầu cho gọn
+    return session_id[:8]
+
+
+def format_change(before: float, after: float) -> str:
+    # Nhận: điểm trước, điểm sau. Trả về: "1.08 -> 3.00 (+1.92)"
+    return f"{before:.2f} -> {after:.2f} ({after - before:+.2f})"
+
+
+def take_snapshot(user_data: UserScoreData, at_time: float) -> tuple[dict, dict]:
+    # Chụp lại điểm và các phiên đang mở của user tại 1 thời điểm (để so trước / sau 1 log)
+    # Nhận: điểm của user, thời điểm cần tính điểm
+    # Trả về: (dict event_id chuỗi -> điểm tại at_time,
+    #          dict session_id -> {"shown": [...], "clicked": [...]} chép riêng ra)
+    score_by_event = {}
+    for event_key in user_data["scores"]:
+        score_item = user_data["scores"][event_key]
+        score_by_event[event_key] = reduce_score_by_time(
+            score_item["value"], score_item["time"], at_time
+        )
+
+    session_by_id = {}
+    for session_id in user_data["sessions"]:
+        session_data = user_data["sessions"][session_id]
+        # list(...): chép ra list mới, log sau có thêm card vào clicked cũng không đổi bản chụp này
+        session_by_id[session_id] = {
+            "shown": list(session_data["shown"]),
+            "clicked": list(session_data["clicked"]),
+        }
+    return score_by_event, session_by_id
+
+
+def describe_view(user_data: UserScoreData, log_data: ActionLog) -> str:
+    # Giải thích điểm của 1 lần xem (gọi TRƯỚC khi cộng điểm, để còn đọc được cửa sổ chống F5 cũ)
+    # Nhận: điểm của user, log VIEW. Trả về: 1 câu giải thích
+    view_seconds = log_data["view_seconds"]
+    view_score = get_view_score(view_seconds)
+    text = f"Sự kiện {log_data['event_id']} · xem {view_seconds}s -> {view_score:.2f} điểm"
+    if view_seconds < MISCLICK_SECONDS:
+        text = text + f" (dưới {MISCLICK_SECONDS}s, coi như bấm nhầm)"
+
+    # Còn trong cửa sổ chống F5 không (cùng điều kiện với get_view_score_to_add)
+    score_item = user_data["scores"].get(str(log_data["event_id"]))
+    in_window = False
+    if score_item is not None and "view_window_start" in score_item:
+        if log_data["time"] - score_item["view_window_start"] < VIEW_REPEAT_MINUTES * 60:
+            in_window = True
+
+    if in_window == False:
+        return text + f", lần xem đầu trong {VIEW_REPEAT_MINUTES} phút"
+    best_score = score_item["view_window_best"]
+    if view_score <= best_score:
+        return text + f", không hơn lần tốt nhất {best_score:.2f} -> không cộng (chống F5)"
+    return text + f", lần tốt nhất trước đó {best_score:.2f} -> chỉ cộng phần chênh (chống F5)"
+
+
+def describe_action(user_data: UserScoreData, log_data: ActionLog | ShowLog) -> str:
+    # Câu giải thích chính của 1 log (in ngay sau tên hành động)
+    # Nhận: điểm của user (trước khi tính log này), 1 log. Trả về: 1 câu
+    action = log_data["action"]
+    if action == "SHOW":
+        id_text = ", ".join(str(event_id) for event_id in log_data["shown_event_ids"])
+        close_clock = format_clock(log_data["time"] + SESSION_CLOSE_MINUTES * 60)
+        return (
+            f"Gợi ý {len(log_data['shown_event_ids'])} card: {id_text}"
+            f" -> mở phiên {format_session(log_data['session_id'])} (hết hạn {close_clock})"
+        )
+    if action == "VIEW":
+        return describe_view(user_data, log_data)
+    if action == "CHECKOUT":
+        return f"Sự kiện {log_data['event_id']} · bắt đầu đặt vé -> +{CHECKOUT_SCORE:.2f}"
+    if action == "BUY":
+        return (
+            f"Sự kiện {log_data['event_id']} · mua vé thành công"
+            f" -> +{BUY_SCORE:.2f}, đánh dấu đã mua"
+        )
+    return f"Hành động lạ '{action}' -> không cộng điểm"
+
+
+def describe_closed_sessions(
+    before_sessions: dict, after_sessions: dict, before_scores: dict, after_scores: dict
+) -> list[str]:
+    # Các phiên vừa bị đóng khi tính log này, card nào bị trừ bao nhiêu
+    # Nhận: phiên và điểm trước / sau log. Trả về: các dòng cần in
+    line_list = []
+    for session_id in before_sessions:
+        if session_id in after_sessions:
+            continue
+        session_data = before_sessions[session_id]
+        line_list.append(
+            f"{DETAIL_INDENT}⏱ đóng phiên {format_session(session_id)}"
+            f" (quá {SESSION_CLOSE_MINUTES} phút), trừ card không được bấm:"
+        )
+        skipped_count = 0
+        for index in range(len(session_data["shown"])):
+            event_id = session_data["shown"][index]
+            if event_id in session_data["clicked"]:
+                continue
+            position = index + 1
+            minus_score = SKIP_MINUS_SCORE / math.log2(position + 1)
+            line = (
+                f"{DETAIL_INDENT}   card #{position} · sự kiện {event_id}:"
+                f" -{SKIP_MINUS_SCORE:.2f} / log2({position + 1}) = -{minus_score:.2f}"
+            )
+            # Điểm bị trừ tại lúc phiên hết hạn, nên nếu phiên hết hạn đã lâu thì
+            # tới bây giờ phần bị trừ đã giảm bớt theo ngày
+            event_key = str(event_id)
+            real_change = after_scores.get(event_key, 0.0) - before_scores.get(event_key, 0.0)
+            if abs(real_change + minus_score) > 0.005:
+                line = line + f" (tính tại lúc hết phiên, tới giờ còn {real_change:+.2f})"
+            line_list.append(line)
+            skipped_count = skipped_count + 1
+        if skipped_count == 0:
+            line_list.append(f"{DETAIL_INDENT}   (user đã bấm hết các card, không trừ gì)")
+    return line_list
+
+
+def describe_click(log_data: ActionLog, after_sessions: dict) -> str:
+    # Hành động này có được đánh dấu "đã bấm" trong 1 phiên gợi ý không
+    # Nhận: log hành động, các phiên sau khi tính log. Trả về: 1 dòng ("" nếu không đến từ gợi ý)
+    session_id = log_data["session_id"]
+    if session_id == "":
+        return ""
+    if session_id not in after_sessions:
+        return (
+            f"{DETAIL_INDENT}phiên {format_session(session_id)} đã đóng hoặc không tồn tại"
+            " -> không đánh dấu đã bấm"
+        )
+    shown_list = after_sessions[session_id]["shown"]
+    if log_data["event_id"] not in shown_list:
+        return ""
+    position = shown_list.index(log_data["event_id"]) + 1
+    return (
+        f"{DETAIL_INDENT}bấm từ card #{position} của phiên {format_session(session_id)}"
+        " -> card này không bị trừ điểm"
+    )
+
+
+def update_one_log_and_describe(
+    user_data: UserScoreData, log_data: ActionLog | ShowLog
+) -> list[str]:
+    # Tính điểm cho 1 log (gọi update_user_with_logs) và trả về các dòng giải thích
+    # Nhận: điểm của user, 1 log. Trả về: các dòng cần in (user_data được cập nhật như bình thường)
+    log_time = log_data["time"]
+    action = log_data["action"]
+
+    # --- Bước 1: chụp lại trước khi tính, viết câu giải thích chính ---
+    before_scores, before_sessions = take_snapshot(user_data, log_time)
+    main_text = describe_action(user_data, log_data)
+
+    # --- Bước 2: tính điểm đúng như worker vẫn làm ---
+    update_user_with_logs(user_data, [log_data])
+
+    # --- Bước 3: chụp lại sau khi tính, so 2 bản chụp ---
+    after_scores, after_sessions = take_snapshot(user_data, log_time)
+    line_list = [f"│ {format_clock(log_time)}  {action:<9} {main_text}"]
+    # Đúng thứ tự worker làm: đóng phiên cũ trước, rồi mới tính hành động
+    line_list.extend(
+        describe_closed_sessions(before_sessions, after_sessions, before_scores, after_scores)
+    )
+    if action != "SHOW":
+        click_line = describe_click(log_data, after_sessions)
+        if click_line != "":
+            line_list.append(click_line)
+    if action != "SHOW":
+        event_key = str(log_data["event_id"])
+        before = before_scores.get(event_key, 0.0)
+        after = after_scores.get(event_key, 0.0)
+        line_list.append(
+            f"{DETAIL_INDENT}điểm sự kiện {log_data['event_id']}: {format_change(before, after)}"
+        )
+    return line_list
+
+
+def describe_top_events(user_data: UserScoreData, now_time: float) -> str:
+    # Dòng cuối của mỗi user: các sự kiện có điểm cao nhất lúc này
+    # Nhận: điểm của user, thời điểm tính. Trả về: 1 dòng
+    score_list = []
+    for event_key in user_data["scores"]:
+        score_item = user_data["scores"][event_key]
+        score_now = reduce_score_by_time(score_item["value"], score_item["time"], now_time)
+        score_list.append([score_now, event_key, score_item.get("bought", False)])
+    if len(score_list) == 0:
+        return "└─ Chưa có điểm sự kiện nào"
+    score_list.sort(reverse=True)
+
+    part_list = []
+    for score_row in score_list[:LOG_PRINT_TOP_EVENTS]:
+        text = f"#{score_row[1]} {score_row[0]:.2f}"
+        if score_row[2] == True:
+            text = text + " (đã mua)"
+        part_list.append(text)
+    return "└─ Điểm cao nhất: " + " · ".join(part_list)
+
+
+def update_user_and_describe(
+    user_data: UserScoreData, log_list: list[ActionLog | ShowLog], print_budget: int
+) -> tuple[list[str], int]:
+    # Tính điểm các log của 1 user trong 1 file lô, in tối đa print_budget log
+    # (log sau đó vẫn tính điểm bình thường, chỉ không in).
+    # Nhận: điểm của user, các log của user (đã xếp theo thời gian), số log còn được in
+    # Trả về: (các dòng cần in, số log đã in)
+    if print_budget <= 0:
+        update_user_with_logs(user_data, log_list)
+        return [], 0
+
+    line_list = [f"┌─ User {user_data['user_id']} · {len(log_list)} log"]
+    printed_count = 0
+    for index in range(len(log_list)):
+        if printed_count >= print_budget:
+            # Hết lượt in: tính nốt các log còn lại 1 lần
+            update_user_with_logs(user_data, log_list[index:])
+            line_list.append(f"│ ... còn {len(log_list) - index} log của user này (không in)")
+            break
+        line_list.extend(update_one_log_and_describe(user_data, log_list[index]))
+        printed_count = printed_count + 1
+
+    last_time = log_list[len(log_list) - 1]["time"]
+    line_list.append(describe_top_events(user_data, last_time))
+    return line_list, printed_count
+
+
+def print_batch(file_name: str, total_log_count: int, user_count: int, line_list: list[str]):
+    # In trọn 1 khối cho 1 file lô (giữ khóa để thread khác không in chen vào giữa)
+    # Nhận: tên file lô, tổng số log, số user, các dòng đã chuẩn bị
+    header = f"══════ LOG MỚI · {file_name} · {total_log_count} log · {user_count} user ══════"
+    text = "\n".join([header] + line_list) + "\n"
+    with print_lock:
+        print(text, flush=True)

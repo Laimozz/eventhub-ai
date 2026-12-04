@@ -2,7 +2,7 @@
 # xem có đọc được dữ liệu người khác không.
 # Không gọi LLM: giả sử AI đã viết ra đúng câu SQL xấu nhất, xem DB và sql_guard chặn thế nào.
 #
-# Chạy trên BẢN SAO DB (không chạy trên DB thật), trong thư mục e2e_test/chat_security:
+# Chạy trên BẢN SAO DB (không chạy trên DB thật), trong thư mục e2e_test/security:
 #   1. Tạo bản sao: CREATE DATABASE eventhub_chat_test TEMPLATE eventhub_db
 #   2. Đặt DB_NAME=eventhub_chat_test, chạy: python ../../ai_service/setup_chat_db.py
 #   3. Đặt DB_NAME=eventhub_chat_test, chạy: python test_rls_attacks.py

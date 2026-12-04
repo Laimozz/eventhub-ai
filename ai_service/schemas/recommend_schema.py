@@ -6,13 +6,20 @@ from pydantic import BaseModel
 # ====== DỮ LIỆU NHẬN VÀO ======
 
 
-class LogInput(BaseModel):
-    # 1 hành động của user với 1 sự kiện (POST /log)
-    user_id: int  # phải là số, vì log được chia theo số dư của user_id
-    event_id: int  # sự kiện user vừa tương tác
-    action: str = "VIEW"  # VIEW (xem), CHECKOUT (bắt đầu đặt vé), BUY (mua thành công)
-    view_seconds: int = 0  # chỉ dùng cho VIEW: số giây user ở lại trang chi tiết
+class ViewLogInput(BaseModel):
+    # 1 lần user xem trang chi tiết sự kiện (POST /log, frontend gửi khi user rời trang).
+    # KHÔNG có user_id: user lấy từ JWT, nên không ai gửi log thay người khác được
+    event_id: int  # sự kiện user vừa xem
+    view_seconds: int = 0  # số giây user ở lại trang chi tiết
     session_id: str = ""  # mã phiên gợi ý nếu user bấm từ card gợi ý, còn lại để trống
+
+
+class BackendLogInput(BaseModel):
+    # 1 hành động đặt / mua vé (POST /internal/log, chỉ backend gửi, kèm X-Internal-Key)
+    user_id: int  # backend lấy từ booking, không phải do người dùng gửi
+    event_id: int
+    action: str  # CHECKOUT (tạo booking PENDING) / BUY (booking chuyển sang PAID, gửi đúng 1 lần)
+    session_id: str = ""
 
 
 # ====== DỮ LIỆU TRẢ VỀ ======

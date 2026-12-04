@@ -40,7 +40,15 @@ def make_request_plan(request_per_second, seconds, random_generator):
     return payload_list
 
 
-async def send_one_request(session, url, payload, scheduled_time, result_list):
+def make_headers(payload, token_by_user):
+    # Header gửi kèm request: có token_by_user thì gửi JWT của đúng user đó (giống frontend thật),
+    # không có (server cách cũ) thì không gửi gì
+    if token_by_user is None:
+        return {}
+    return {"Authorization": "Bearer " + token_by_user[payload["user_id"]]}
+
+
+async def send_one_request(session, url, payload, scheduled_time, result_list, token_by_user):
     # Gửi 1 request và ghi lại kết quả.
     # Thời gian trả lời tính từ LÚC LẼ RA PHẢI GỬI (theo lịch),
     # nên nếu server chậm làm request phải xếp hàng
@@ -57,7 +65,8 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
         # hàm thư viện aiohttp: đặt thời gian chờ tối đa cho cả request
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
         # hàm thư viện aiohttp: gửi POST dạng JSON
-        async with session.post(url, json=payload, timeout=timeout) as response:
+        headers = make_headers(payload, token_by_user)
+        async with session.post(url, json=payload, headers=headers, timeout=timeout) as response:
             # hàm thư viện aiohttp: đọc hết nội dung trả về
             await response.read()
             if response.status != 200:
@@ -81,8 +90,9 @@ async def send_one_request(session, url, payload, scheduled_time, result_list):
     )
 
 
-async def run_one_level_async(url, payload_list, request_per_second):
-    # Gửi hết payload_list với tốc độ request_per_second, chờ tất cả request xong
+async def run_one_level_async(url, payload_list, request_per_second, token_by_user):
+    # Gửi hết payload_list với tốc độ request_per_second, chờ tất cả request xong.
+    # token_by_user: {user_id: JWT} cho server cách mới (bắt đăng nhập), None cho server cách cũ
     result_list = []
     # hàm thư viện aiohttp: giới hạn số kết nối mở cùng lúc
     connector = aiohttp.TCPConnector(limit=MAX_OPEN_CONNECTIONS)
@@ -102,7 +112,12 @@ async def run_one_level_async(url, payload_list, request_per_second):
             # hàm thư viện asyncio: cho request chạy nền, không chờ nó trả lời
             one_task = asyncio.create_task(
                 send_one_request(
-                    session, url, payload_list[request_index], scheduled_time, result_list
+                    session,
+                    url,
+                    payload_list[request_index],
+                    scheduled_time,
+                    result_list,
+                    token_by_user,
                 )
             )
             task_list.append(one_task)
@@ -116,10 +131,10 @@ async def run_one_level_async(url, payload_list, request_per_second):
     return result_list
 
 
-def run_one_level(url, payload_list, request_per_second):
+def run_one_level(url, payload_list, request_per_second, token_by_user=None):
     # Bản thường (không async) để file khác gọi cho dễ
     # hàm thư viện asyncio: chạy hàm async tới khi xong
-    return asyncio.run(run_one_level_async(url, payload_list, request_per_second))
+    return asyncio.run(run_one_level_async(url, payload_list, request_per_second, token_by_user))
 
 
 def make_random_generator(seed):

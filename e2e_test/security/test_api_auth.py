@@ -156,24 +156,26 @@ def main():
     backend_queued_list = take_all_queued_logs()
 
     # --- Nhóm 3: API gợi ý ---
-    add_case("GET /recommend/interest không có token", client.get("/recommend/interest"), 401)
+    # Mục "Gợi ý cho bạn": khách xem được (ra sự kiện hot), có token thì cá nhân hóa
+    add_case("GET /recommend/feed khách chưa đăng nhập", client.get("/recommend/feed"), 200)
     add_case(
-        "GET /recommend/interest có token",
-        client.get("/recommend/interest", headers=bearer(good_token)),
+        "GET /recommend/feed có token",
+        client.get("/recommend/feed", headers=bearer(good_token)),
         200,
     )
-    add_case("GET /recommend/related không có token", client.get("/recommend/related"), 401)
     add_case(
-        "GET /recommend/interest/8 (kiểu URL cũ, xem của người khác)",
-        client.get("/recommend/interest/" + str(OTHER_USER_ID), headers=bearer(good_token)),
+        "GET /recommend/feed token sai -> coi là khách",
+        client.get("/recommend/feed", headers=bearer("abc.def.ghi")),
+        200,
+    )
+    add_case("GET /recommend/similar/12 khách", client.get("/recommend/similar/12"), 200)
+    # 3 API gợi ý cũ đã gộp vào /recommend/feed, gọi lại phải không còn
+    add_case(
+        "GET /recommend/interest (API cũ đã gỡ)",
+        client.get("/recommend/interest", headers=bearer(good_token)),
         404,
     )
-    add_case("GET /recommend/hot khách chưa đăng nhập", client.get("/recommend/hot"), 200)
-    add_case(
-        "GET /recommend/hot token sai -> coi là khách",
-        client.get("/recommend/hot", headers=bearer("abc.def.ghi")),
-        200,
-    )
+    add_case("GET /recommend/hot (API cũ đã gỡ)", client.get("/recommend/hot"), 404)
     add_case("GET /search khách", client.get("/search", params={"q": "nhạc rock"}), 200)
 
     # --- Nhóm 4: API xem tình trạng hệ thống (chỉ backend) ---

@@ -5,14 +5,22 @@
 # thư viện: psycopg2 - kết nối PostgreSQL
 import psycopg2
 
+# thư viện chuẩn Python: json - đọc câu trả lời đã lưu dạng JSON (kèm SQL, bảng kết quả)
+import json
+
 # thư viện: psycopg2 - RealDictCursor trả mỗi dòng dạng dict (lấy giá trị bằng tên cột)
 from psycopg2.extras import RealDictCursor
 
-# từ file: config.py - tài khoản chỉ đọc, giới hạn thời gian / số dòng, mức token miễn phí
-from config import AI_READONLY_DB_CONFIG, LLM_SQL_TIMEOUT_MS, LLM_SQL_MAX_ROWS, FREE_MONTHLY_TOKENS
+# từ file: config.py - tài khoản DB chỉ đọc
+from config import AI_READONLY_DB_CONFIG
 
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung (tài khoản backend), giờ UTC
 from repositories.base_db import run_query, run_update, run_insert, NOW_UTC
+
+# ====== Hằng số chỉ dùng trong file này ======
+LLM_SQL_TIMEOUT_MS = 3000  # câu SQL chạy quá 3 giây thì DB tự hủy
+LLM_SQL_MAX_ROWS = 200  # chỉ lấy tối đa 200 dòng kết quả
+FREE_MONTHLY_TOKENS = 200000  # nhà tổ chức chưa mua gói thì mỗi tháng được 200 nghìn token
 
 # Ghi chú: f-string chỉ dùng để chèn hằng số NOW_UTC và đoạn điều kiện cố định viết trong code.
 # Giá trị do người dùng gửi lên luôn truyền qua tham số %(...)s, không bao giờ ghép vào chuỗi.
@@ -60,14 +68,15 @@ def run_llm_sql(sql, organizer_id):
 # --------------------------------------------------------------------------------------------
 # Cuộc trò chuyện và tin nhắn
 # (bảng ai_conversations, ai_messages; cột users_id = id nhà tổ chức)
+# Bảng dùng chung với chatbot của backend: chỉ đọc/ghi dòng owner_role = 'ORGANIZER', source = 'AI_SERVICE'
 # --------------------------------------------------------------------------------------------
 
 
 def create_conversation(organizer_id, title):
     # Tạo 1 cuộc trò chuyện mới, trả về id
     sql = f"""
-    INSERT INTO ai_conversations (users_id, title, created_at, updated_at)
-    VALUES (%(organizer_id)s, %(title)s, {NOW_UTC}, {NOW_UTC})
+    INSERT INTO ai_conversations (users_id, owner_role, source, title, created_at, updated_at)
+    VALUES (%(organizer_id)s, 'ORGANIZER', 'AI_SERVICE', %(title)s, {NOW_UTC}, {NOW_UTC})
     RETURNING id
     """
     return run_insert(sql, {"organizer_id": organizer_id, "title": title})
@@ -79,6 +88,7 @@ def is_conversation_owner(conversation_id, organizer_id):
     sql = """
     SELECT 1 FROM ai_conversations
     WHERE id = %(conversation_id)s AND users_id = %(organizer_id)s
+      AND owner_role = 'ORGANIZER' AND source = 'AI_SERVICE'
     """
     params = {"conversation_id": conversation_id, "organizer_id": organizer_id}
     row_list = run_query(sql, params)
@@ -90,7 +100,7 @@ def get_conversations(organizer_id, limit):
     sql = """
     SELECT id, title, created_at, updated_at
     FROM ai_conversations
-    WHERE users_id = %(organizer_id)s
+    WHERE users_id = %(organizer_id)s AND owner_role = 'ORGANIZER' AND source = 'AI_SERVICE'
     ORDER BY updated_at DESC, id DESC
     LIMIT %(limit)s
     """
@@ -136,7 +146,38 @@ def get_messages_before(conversation_id, before_id, limit):
     # hàm có sẵn của Python: đảo ngược danh sách
     # (lấy mới -> cũ cho nhanh, rồi đảo lại thành cũ -> mới)
     row_list.reverse()
-    return row_list
+    message_list = []
+    for row in row_list:
+        message_list.append(read_saved_message(row))
+    return message_list
+
+
+def read_saved_message(row):
+    # Câu trả lời của AI được lưu dạng JSON {"message", "type", "sql", "rows", "view", ...}
+    # (services/chat_service.py, make_assistant_content): tách ra
+    #   content = câu chữ, answer = phần còn lại để frontend vẽ lại card / bảng như lúc hỏi.
+    # Tin nhắn cũ chỉ có chữ thì giữ nguyên, answer = None.
+    # Tin nhắn lưu trước khi có view / follow_up... thì dùng giá trị mặc định (dict.get)
+    message = dict(row)
+    message["answer"] = None
+    content = message["content"] or ""
+    if message["role"] == "assistant" and content.startswith("{"):
+        try:
+            data = json.loads(content)
+            message["content"] = data["message"]
+            message["answer"] = {
+                "type": data["type"],
+                "sql": data["sql"],
+                "rows": data["rows"],
+                "view": data.get("view", "table"),
+                "title_column": data.get("title_column", ""),
+                "image_column": data.get("image_column", ""),
+                "follow_up": data.get("follow_up", ""),
+                "suggestions": data.get("suggestions", []),
+            }
+        except (ValueError, KeyError):
+            pass
+    return message
 
 
 # --------------------------------------------------------------------------------------------
@@ -168,7 +209,7 @@ def get_tokens_used_this_month(organizer_id):
     sql = f"""
     SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS used
     FROM ai_usage
-    WHERE organizer_id = %(organizer_id)s
+    WHERE users_id = %(organizer_id)s
       AND created_at >= date_trunc('month', {NOW_UTC})
     """
     return int(run_query(sql, {"organizer_id": organizer_id})[0]["used"])
@@ -177,7 +218,7 @@ def get_tokens_used_this_month(organizer_id):
 def add_usage(organizer_id, conversation_id, input_tokens, output_tokens):
     # Ghi số token của 1 lần gọi LLM
     sql = f"""
-    INSERT INTO ai_usage (organizer_id, ai_conversations_id, input_tokens, output_tokens,
+    INSERT INTO ai_usage (users_id, ai_conversations_id, input_tokens, output_tokens,
                           created_at)
     VALUES (%(organizer_id)s, %(conversation_id)s, %(input_tokens)s, %(output_tokens)s,
             {NOW_UTC})
@@ -202,7 +243,7 @@ def save_query_log(
 ):
     # status: OK / BLOCKED (bị chặn trước khi chạy) / SQL_ERROR (DB báo lỗi) / CLARIFY / REFUSE
     sql = f"""
-    INSERT INTO ai_query_logs (organizer_id, ai_conversations_id, question, answer_type,
+    INSERT INTO ai_query_logs (users_id, ai_conversations_id, question, answer_type,
                                sql_text, status, row_count, error_text, model_name, created_at)
     VALUES (%(organizer_id)s, %(conversation_id)s, %(question)s, %(answer_type)s,
             %(sql_text)s, %(status)s, %(row_count)s, %(error_text)s, %(model_name)s,

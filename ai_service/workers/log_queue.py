@@ -13,11 +13,15 @@ import os
 # thư viện chuẩn Python: json - đổi dict thành chuỗi để ghi file
 import json
 
-# từ file: config.py - số phần chia, thư mục pending, cỡ hàng đợi, cỡ lô, thời gian chờ
-from config import NUMBER_OF_PART, PENDING_FOLDER, QUEUE_MAX_SIZE, BATCH_SIZE, FLUSH_SECONDS
+# từ file: config.py - số phần chia, thư mục pending, cỡ lô
+from config import NUMBER_OF_PART, PENDING_FOLDER, BATCH_SIZE
 
 # từ file: schemas/log_schema.py - cấu trúc 1 log (hành động, phiên gợi ý)
 from schemas.log_schema import ActionLog, ShowLog
+
+# ====== Hằng số chỉ dùng trong file này ======
+QUEUE_MAX_SIZE = 10000  # đầy thì API trả lỗi 503, tránh tràn RAM
+FLUSH_SECONDS = 2  # hoặc sau 2 giây (nếu có log chờ) thì ghi file
 
 # Hàng đợi nằm trên RAM (hàm thư viện queue: tạo hàng đợi có giới hạn)
 log_queue = queue.Queue(maxsize=QUEUE_MAX_SIZE)

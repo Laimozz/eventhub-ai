@@ -1,6 +1,6 @@
 # Công thức điểm yêu thích (không dùng vector user)
 
-Mỗi cặp (user, sự kiện) có 1 **điểm yêu thích**. Điểm được cộng khi user xem, đặt vé hoặc mua vé sự kiện, bị trừ khi user bỏ qua sự kiện được gợi ý, và tự giảm dần theo thời gian.
+Mỗi cặp (user, sự kiện) có 1 **điểm yêu thích**. Điểm được cộng khi user xem, đặt vé hoặc mua vé sự kiện, bị trừ nhẹ khi user lướt qua sự kiện được gợi ý để bấm sự kiện khác (sự kiện được bấm được cộng đúng bấy nhiêu), và tự giảm dần theo thời gian.
 
 ## 1. Điểm cộng khi xem (VIEW)
 
@@ -52,20 +52,54 @@ Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tín
 | Tìm kiếm / lọc theo thành phố, thể loại | Không gắn với 1 sự kiện cụ thể. User bấm vào kết quả tìm kiếm thì đã có log `VIEW` |
 | Check-in tại sự kiện | Diễn ra lúc sự kiện đang chạy, đã có điểm `BUY` từ trước |
 
-## 2. Điểm trừ khi bỏ qua gợi ý (SKIP)
+## 1c. Điểm thưởng khi bấm từ kết quả tìm kiếm (SEARCH)
 
-- Mỗi lần API gợi ý trả kết quả cho user đã đăng nhập, hệ thống tạo 1 **phiên gợi ý** (`session_id`) và ghi lại danh sách sự kiện đã hiển thị (log `SHOW`, đi qua hàng đợi, không ghi DB).
-- Frontend gửi kèm `session_id` khi user bấm vào card trong phiên đó (log `VIEW`). Log `CHECKOUT` và `BUY` có kèm `session_id` cũng được tính là đã bấm.
-- Sau `SESSION_CLOSE_MINUTES = 30` phút phiên được đóng: sự kiện nào **được hiển thị mà không được bấm** bị trừ điểm, **ít dần theo vị trí card**:
+- User đã đăng nhập gõ tìm kiếm (ô tìm kiếm trên cùng hoặc trang Khám phá): AI service mở 1 **phiên tìm kiếm** (log `SHOW` với `kind = SEARCH`) và trả `session_id` cho frontend.
+- User bấm vào 1 kết quả, frontend gửi kèm `session_id` trong log `VIEW`. Nếu xem từ `MISCLICK_SECONDS = 3` giây trở lên: **cộng thêm `SEARCH_CLICK_SCORE = 6`** ngoài điểm xem.
+- Lý do: user tự mô tả cái mình muốn rồi chọn đúng sự kiện đó là tín hiệu rất mạnh, chỉ thua mua vé: `CHECKOUT 4 < SEARCH 6 < BUY 10`.
+- Chống cộng nhiều lần: mỗi sự kiện chỉ được thưởng 1 lần trong lúc còn phiên tìm kiếm mở (30 phút). Tìm lại rồi bấm lại không cộng thêm.
+- Phiên tìm kiếm khi đóng **không trừ điểm** các kết quả không được bấm.
+
+## 2. Điểm trừ khi bỏ qua gợi ý (SKIP), theo số lần bấm "Xem thêm"
+
+### Mục "Gợi ý cho bạn" (`GET /recommend/feed?part_of_sections=&session_id=`)
+
+- **Part 0** (lần hiện đầu): 6 sự kiện điểm cao nhất (`get_favorite_event_by_logs`) + 6 sự kiện giống chúng. **6 sự kiện điểm cao nhất là gốc** của cả phiên.
+- Cùng lúc, server chuẩn bị sẵn `PREPARE_EVENT_FOR_NEXT_PART = 3` part tiếp theo (3 × 12 = 36 sự kiện) trong bộ nhớ tạm.
+- Mỗi lần bấm **"Xem thêm"**, frontend gửi `part_of_sections` + 1. Server lấy 12 sự kiện từ bộ nhớ tạm. Còn dưới 12 thì nạp thêm 36 sự kiện tiếp theo.
+- **Lấy "từ sự kiện thứ 43 trở đi" bằng cách nào:** `get_similar_event_by_other_event(gốc, các sự kiện đã lấy, 36)`. Hàm nhân ma trận một lần (mọi sự kiện × 6 gốc), xếp theo điểm giống, bỏ các sự kiện đã lấy, rồi lấy 36 cái đầu. Gốc cố định nên thứ tự không đổi; bỏ các cái đã lấy thì phần còn lại chính là phần tiếp theo. Không dùng "vị trí bắt đầu" vì giữa 2 lần nạp có sự kiện kết thúc hoặc mới tạo, đếm vị trí sẽ bị lặp hoặc sót.
+- Hết sự kiện giống thì lấp bằng sự kiện hot, rồi sự kiện sắp diễn ra.
+- Bộ nhớ tạm: dict trong RAM của AI service, mỗi phiên vài chục số nguyên, tự xóa sau 30 phút. Chỉ đọc/ghi qua 3 hàm `get_feed_cache` / `save_feed_cache` / `delete_feed_cache`, khi chạy nhiều process/nhiều máy thì đổi 3 hàm này sang Redis.
+
+### Khi nào phiên kết thúc
+
+- User **mở lại mục "Gợi ý cho bạn"** (F5, bấm vào sự kiện rồi quay lại trang chủ) → part 0 mới → phiên cũ đóng sau `FEED_CLOSE_GRACE_SECONDS = 60` giây (chờ log `VIEW` của sự kiện vừa xem tới kịp, vì frontend gửi log đó lúc rời trang chi tiết).
+- Dự phòng: 30 phút sau lần tải part cuối (user bỏ đi).
+- Số part dùng để trừ điểm lấy từ log `SHOW` do server ghi (mỗi part 1 log), không tin số client gửi.
+
+### Công thức
+
+- **Không bấm card nào**: không đổi điểm.
+- **Có bấm**: `D` = part sâu nhất có card được bấm. Card bị lướt qua ở part `k ≤ D` bị trừ; phải bấm "Xem thêm" càng nhiều lần thì card ở trên càng bị trừ nặng. Card ở part sau `D` không bị trừ. Tổng phần bị trừ được **chia đều cộng cho các card được bấm**, tổng thay đổi của phiên luôn bằng 0.
 
 ```
-điểm trừ = SKIP_MINUS_SCORE / log2(vị trí card + 1)        (SKIP_MINUS_SCORE = 0.3)
-card 1: −0.30 | card 2: −0.19 | card 3: −0.15 | card 4: −0.13 | card 5: −0.12 | card 6: −0.11
+điểm trừ card lướt qua ở part k = SKIP_MINUS_SCORE × (D − k + 1)        (SKIP_MINUS_SCORE = 0.02)
+điểm cộng card được bấm         = tổng điểm trừ của phiên / số card được bấm
 ```
 
-Lý do: không bấm chưa chắc là không thích, card ở dưới có thể user chưa nhìn tới (position bias). Hệ số `1 / log2(vị trí + 1)` là hệ số chiết khấu theo vị trí của chỉ số NDCG. Amazon Personalize cũng làm cho sự kiện đã hiển thị mà không được chọn "less frequently recommended".
+Ví dụ (12 card / part):
 
-Mức trừ tối đa 0.3 nhỏ hơn nhiều so với 1 lần xem (≥ 1 điểm), nên 1 lần bỏ qua không xóa được sự quan tâm thật. Nhưng nếu user bị gợi ý 5 đến 10 lần mà vẫn không bấm thì sự kiện đó tụt hạng rồi bị điểm âm. Sự kiện điểm âm bị loại khỏi cả 3 nhóm gợi ý.
+| User bấm card ở | Card part 0 | Card part 1 | Card part 2 | Card được bấm |
+|---|---|---|---|---|
+| part 0 (D = 0) | −0.02 | không trừ | không trừ | +0.22 |
+| part 1 (D = 1) | −0.04 | −0.02 | không trừ | +0.70 |
+| part 2 (D = 2) | −0.06 | −0.04 | −0.02 | +1.42 |
+
+Lý do:
+- Không bấm chưa chắc là không thích. Nhưng user đã bấm "Xem thêm" 2 lần rồi mới chọn được 1 sự kiện ở part 2 thì 12 sự kiện part 0 rõ ràng không hợp, nên bị trừ nặng nhất (gấp 3 lần part 2).
+- Chỉ so sánh khi user **đã chọn**: card được bấm "thắng" các card bị lướt qua trong cùng phiên. Trừ mà không cộng làm mọi điểm trôi dần xuống âm. Bản cũ (trừ 0.3 kể cả khi không bấm gì) khi test tải lại trang chủ 56 lần đã làm cả 28 sự kiện của 1 user bị điểm âm, 3 mục gợi ý đều trống.
+- Chỉ sự kiện có điểm **dưới `HIDE_BELOW_SCORE = −0.5`** mới bị loại khỏi gợi ý. Hơi âm thì chỉ xếp sau.
+- Phiên cũ (trước khi có part) đọc lại được: coi như cả phiên là 1 part.
 
 ## 3. Giảm theo thời gian
 
@@ -93,17 +127,16 @@ Cách này cho kết quả **giống hệt** việc cộng từng lượt xem đ
 ## 5. Ví dụ
 
 User xem sự kiện A 60 giây (2.0 điểm), 7 ngày sau xem lại A 120 giây (3.0 điểm):
-`điểm A = 2.0 * 0.5 + 3.0 = 4.0`. Thêm 1 lần A được gợi ý mà bị bỏ qua: `4.0 - 0.3 = 3.7`.
+`điểm A = 2.0 * 0.5 + 3.0 = 4.0`. Thêm 1 lần A ở card 1 bị lướt qua trong khi user bấm card khác: `4.0 - 0.1 = 3.9`.
 
-## 6. Ba nhóm gợi ý
+## 6. Các API gợi ý
 
 | API | Cách tính | Điều kiện |
 |---|---|---|
-| `GET /recommend/interest/{user_id}` | Sự kiện có điểm yêu thích ≥ `MIN_INTEREST_SCORE`, điểm cao trước | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`), chưa mua |
-| `GET /recommend/related/{user_id}` | Sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) và 3 sự kiện điểm cao nhất (trọng số = điểm / điểm cao nhất). Điểm liên quan của ứng viên = Σ (trọng_số_gốc × cosine(vector gốc, vector ứng viên)) / Σ trọng_số_gốc. **Chỉ dựa vào embedding**, không có luật cộng điểm theo thể loại, nhà tổ chức hay thành phố (xem docs/EMBEDDING_VA_TIM_KIEM.md) | Chưa kết thúc, bỏ các sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện đã mua và sự kiện điểm âm |
-| `GET /recommend/hot` | Số vé đã bán / số ngày đã mở bán (tối thiểu 1 ngày), lấy top | Chưa kết thúc, bỏ sự kiện điểm âm và sự kiện đã mua của user (nếu đã đăng nhập) |
+| `GET /recommend/feed` | Mục "Gợi ý cho bạn" ở trang chủ (chi tiết ở mục 2): part 0 = 6 sự kiện điểm cao nhất + 6 sự kiện giống chúng nhất, bấm "Xem thêm" ra 12 sự kiện tiếp, giống ít dần. Điểm giống = Σ (trọng_số_gốc × cosine(vector gốc, vector ứng viên)) / Σ trọng_số_gốc, **chỉ dựa vào embedding** (xem docs/EMBEDDING_VA_TIM_KIEM.md). Hết sự kiện giống thì lấy sự kiện hot (vé đã bán / số ngày mở bán), rồi sự kiện sắp diễn ra | Chưa kết thúc (`end_time > bây giờ`, trạng thái `APPROVED` hoặc `ONGOING`), bỏ sự kiện đã mua và sự kiện điểm âm. Khách chưa đăng nhập chỉ có sự kiện hot / sắp diễn ra |
+| `GET /recommend/similar/{event_id}` | Sự kiện có cosine lớn nhất với 1 sự kiện (mục "Có thể bạn cũng thích" ở trang chi tiết) | Chưa kết thúc |
 
-Sự kiện gốc ở nhóm "liên quan" **có thể đã kết thúc**: user vừa xem 1 concert đã diễn ra vẫn cho thấy họ thích concert. Còn sự kiện được gợi ý thì luôn phải chưa kết thúc.
+Sự kiện gốc **có thể đã kết thúc**: user vừa xem 1 concert đã diễn ra vẫn cho thấy họ thích concert. Còn sự kiện được gợi ý thì luôn phải chưa kết thúc.
 
 ## 7. Đối chiếu với các hệ thống khác
 

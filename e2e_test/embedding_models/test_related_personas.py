@@ -50,8 +50,8 @@ import services.score_service as score_service
 # từ file: ai_service/schemas/score_schema.py - cấu trúc điểm của user
 from schemas.score_schema import UserScoreData
 
-# từ file: ai_service/services/recommend_service.py - gợi ý liên quan
-from services.recommend_service import get_related_events
+# từ file: ai_service/services/recommend_service.py - mục "Gợi ý cho bạn"
+from services.recommend_service import get_feed_page
 
 # từ file: ai_service/repositories/base_db.py - đọc thể loại và trạng thái của sự kiện
 from repositories.base_db import run_query, NOW_UTC
@@ -193,8 +193,10 @@ def main():
         remove_small_scores(user_data, NOW_TIME)
         test_score_by_user[user_id] = user_data
 
-        # --- Bước 2: gọi đúng hàm gợi ý liên quan của API, chấm theo chủ đề ---
-        related_list = get_related_events(user_id, TOP_K, NOW_TIME)
+        # --- Bước 2: gọi đúng hàm của API /recommend/feed, chấm các sự kiện "giống" ở part 0
+        # (6 sự kiện giống các sự kiện user thích nhất) theo chủ đề ---
+        feed_list = get_feed_page(user_id, "", 0, NOW_TIME)[2]
+        related_list = [event for event in feed_list if event.get("feedSource") == "similar"][:TOP_K]
         hit = 0
         print()
         print("=== " + persona_name)

@@ -34,6 +34,27 @@ class ChatResponse(BaseModel):
     message: str  # câu nói với nhà tổ chức (tiếng Việt)
     sql: str  # câu SQL AI đã viết (frontend hiện trong nút "Xem SQL")
     rows: list[dict[str, Any]]  # bảng kết quả, mỗi dòng là {tên cột: giá trị}
+    # Cách hiện kết quả (services/chat_service.py, make_display):
+    # cards  : mỗi dòng 1 card, ảnh ở image_column, tên in đậm ở title_column
+    # number : 1 con số lớn · table : bảng · none : không có kết quả SQL
+    view: str = "table"
+    title_column: str = ""  # cột tên riêng (in đậm), "" nếu không có
+    image_column: str = ""  # cột link ảnh, "" nếu không có
+    follow_up: str = ""  # câu AI hỏi tiếp, ví dụ "Bạn có muốn xem thêm 5 khách tiếp theo không?"
+    suggestions: list[str] = []  # câu gợi ý, frontend hiện thành nút bấm gửi luôn
+
+
+class SavedAnswer(BaseModel):
+    # Phần kèm theo câu trả lời của AI đã lưu: loại câu trả lời, câu SQL, bảng kết quả
+    # và cách hiện lúc hỏi (giống ChatResponse)
+    type: str
+    sql: str
+    rows: list[dict[str, Any]]
+    view: str = "table"
+    title_column: str = ""
+    image_column: str = ""
+    follow_up: str = ""
+    suggestions: list[str] = []
 
 
 class MessageItem(BaseModel):
@@ -42,6 +63,7 @@ class MessageItem(BaseModel):
     role: str  # user (nhà tổ chức hỏi) / assistant (AI trả lời)
     content: str
     created_at: datetime
+    answer: SavedAnswer | None = None  # chỉ có ở câu trả lời của AI (tin nhắn cũ thì None)
 
 
 class MessagePageResponse(BaseModel):

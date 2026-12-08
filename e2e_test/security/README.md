@@ -8,17 +8,18 @@ Gồm 2 phần:
 ## Phần 1: phân quyền API (JWT và key nội bộ)
 
 Kiểm tra ở `ai_service/routers/dependencies.py`:
-- `POST /log`, `/recommend/interest`, `/recommend/related`: cần JWT do backend cấp,
-  `user_id` lấy từ JWT, không lấy từ body / URL.
+- `POST /log`: cần JWT do backend cấp, `user_id` lấy từ JWT, không lấy từ body / URL.
 - `POST /internal/log` (CHECKOUT, BUY), `/queue-size`, `/vector-status`, `/chat/*`: chỉ backend (X-Internal-Key).
-- `/recommend/hot`, `/recommend/similar`, `/search`: ai cũng xem được.
+- `/recommend/feed`, `/recommend/similar`, `/search`: ai cũng xem được
+  (có JWT hợp lệ thì cá nhân hóa, token sai thì coi là khách).
 
 `test_api_auth.py` tự tạo khóa bí mật và JWT giả lập đúng định dạng backend
-(`e2e_test/jwt_test_helper.py`), không cần chạy backend. 25 trường hợp:
+(`e2e_test/jwt_test_helper.py`), không cần chạy backend. 30 trường hợp:
 token thiếu / giả mạo (ký bằng khóa khác) / hết hạn / refresh token / sai audience / chữ linh tinh -> 401;
 token hợp lệ qua header hoặc cookie -> 200; cố gửi log thay người khác (user_id trong body) và cố gửi BUY
 qua `/log` -> server bỏ qua, chỉ ghi VIEW của đúng user trong token; frontend gọi `/internal/log` -> 401;
-xem gợi ý cá nhân không có token -> 401; khách xem `/recommend/hot`, `/search` -> 200.
+khách xem `/recommend/feed`, `/recommend/similar`, `/search` -> 200; 3 API gợi ý cũ
+(`/recommend/interest`, `/related`, `/hot`, đã gộp vào `/recommend/feed`) -> 404.
 
 ```powershell
 cd e2e_test\security

@@ -3,14 +3,41 @@
 # Log user KHÔNG bao giờ ghi vào DB (đi qua hàng đợi RAM và file,
 # xem workers/log_queue.py, workers/worker.py).
 
-# từ file: config.py - danh sách trạng thái sự kiện được gợi ý
-from config import ACTIVE_EVENT_STATUS_LIST
+# thư viện chuẩn Python: unicodedata - đưa chữ về dạng dựng sẵn (NFC) trước khi bỏ dấu
+import unicodedata
+
 
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung, giờ UTC
 from repositories.base_db import run_query, run_update, NOW_UTC
 
-# Ghi chú: các câu SQL dưới đây dùng f-string chỉ để chèn hằng số NOW_UTC (giờ UTC hiện tại).
+# ====== Hằng số chỉ dùng trong file này ======
+# Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
+ACTIVE_EVENT_STATUS_LIST = ["APPROVED", "ONGOING"]
+
+# Ghi chú: các câu SQL dưới đây dùng f-string chỉ để chèn hằng số NOW_UTC (giờ UTC hiện tại)
+# và 2 chuỗi chữ cái cố định của hàm translate (bỏ dấu tiếng Việt).
 # Giá trị do người dùng gửi lên luôn truyền qua tham số %(...)s, không bao giờ ghép vào chuỗi.
+
+# Bỏ dấu tiếng Việt để "am nhac" khớp "âm nhạc": chữ có dấu ở VIETNAMESE_ACCENTED đổi thành chữ
+# cùng vị trí ở VIETNAMESE_PLAIN. Dùng hàm translate có sẵn của PostgreSQL nên không cần cài
+# extension unaccent; câu tìm kiếm cũng bỏ dấu bằng đúng bảng này (hàm remove_accents).
+VIETNAMESE_ACCENTED = (
+    "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+    "ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ"
+)
+VIETNAMESE_PLAIN = (
+    "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd"
+    "AAAAAAAAAAAAAAAAAEEEEEEEEEEEIIIIIOOOOOOOOOOOOOOOOOUUUUUUUUUUUYYYYYD"
+)
+REMOVE_ACCENT_TABLE = str.maketrans(VIETNAMESE_ACCENTED, VIETNAMESE_PLAIN)
+# Câu tìm kiếm chỉ lấy tối đa bấy nhiêu từ đầu tiên để tìm theo từ khóa
+KEYWORD_MAX_WORDS = 10
+
+
+def remove_accents(text):
+    # Bỏ dấu tiếng Việt và viết thường: "Âm Nhạc" -> "am nhac".
+    # NFC trước: bàn phím một số máy gõ "â" thành 2 ký tự ("a" + dấu mũ), bảng trên không nhận ra
+    return unicodedata.normalize("NFC", text).translate(REMOVE_ACCENT_TABLE).lower()
 
 
 def get_not_ended_events_by_ids(event_id_list):
@@ -33,7 +60,25 @@ def get_not_ended_events_by_ids(event_id_list):
         c.name AS "categoryName",
         COALESCE(
             (SELECT MIN(t.price) FROM ticket_types t WHERE t.events_id = e.id), 0
-        ) AS "startingPrice"
+        ) AS "startingPrice",
+        e.status,
+        -- Trạng thái bán vé, tính giống backend (EventService.salesStatus) để frontend hiện
+        -- đúng nhãn "Đang bán / Hết vé / Sắp mở bán" như kết quả tìm kiếm của backend
+        CASE
+            WHEN {NOW_UTC} >= e.start_time THEN 'SALES_ENDED'
+            WHEN e.status <> 'APPROVED' THEN 'UNAVAILABLE'
+            WHEN EXISTS (SELECT 1 FROM ticket_types t WHERE t.events_id = e.id AND t.status = 'ACTIVE'
+                         AND {NOW_UTC} >= t.sale_start_time AND {NOW_UTC} < t.sale_end_time
+                         AND t.remaining_quantity > 0) THEN 'ON_SALE'
+            WHEN EXISTS (SELECT 1 FROM ticket_types t WHERE t.events_id = e.id AND t.status = 'ACTIVE'
+                         AND {NOW_UTC} >= t.sale_start_time AND {NOW_UTC} < t.sale_end_time)
+                 THEN 'SOLD_OUT'
+            WHEN EXISTS (SELECT 1 FROM ticket_types t WHERE t.events_id = e.id AND t.status = 'ACTIVE'
+                         AND {NOW_UTC} < t.sale_start_time) THEN 'NOT_ON_SALE'
+            WHEN EXISTS (SELECT 1 FROM ticket_types t WHERE t.events_id = e.id AND t.status = 'ACTIVE')
+                 THEN 'SALES_ENDED'
+            ELSE 'UNAVAILABLE'
+        END AS "salesStatus"
     FROM events e
     JOIN venues v ON v.id = e.venues_id
     JOIN categories c ON c.id = e.categories_id
@@ -140,41 +185,62 @@ def count_unread_event_changes():
 
 
 def search_events_by_keyword(query_text, limit, only_not_ended):
-    # Tìm sự kiện có chữ khớp với câu tìm kiếm (full-text search của PostgreSQL),
+    # Tìm sự kiện có chữ khớp với câu tìm kiếm (full-text search của PostgreSQL, không phân biệt dấu),
     # điểm khớp cao đứng trước.
     # Giống BM25 của Elasticsearch: sự kiện chỉ cần khớp ÍT NHẤT 1 từ, khớp càng nhiều từ thì điểm
     # càng cao. Nếu bắt khớp đủ mọi từ thì câu hỏi tự nhiên như
     # "cuối tuần muốn nghe nhạc nhẹ" gần như không ra kết quả.
+    # Mỗi dòng kèm matched_words / word_count: khớp mấy từ trên tổng số từ của câu tìm
+    # (cổng lọc liên quan dùng tỉ lệ này, xem recommend_service.py)
     word_list = []
-    for raw_word in query_text.lower().split():
+    for raw_word in remove_accents(query_text).split():
         clean_word = ""
         for character in raw_word:
             if character.isalnum():
                 clean_word = clean_word + character
-        if clean_word != "" and clean_word not in word_list:
+        if clean_word != "" and clean_word not in word_list and len(word_list) < KEYWORD_MAX_WORDS:
             word_list.append(clean_word)
     if len(word_list) == 0:
         return []
-    # websearch_to_tsquery hiểu chữ "or" giữa các từ: "đêm or nhạc or rock"
-    query_text = " or ".join(word_list)
+    # websearch_to_tsquery hiểu chữ "or" giữa các từ: "dem or nhac or rock" (khớp ít nhất 1 từ)
+    params = {
+        "query_text": " or ".join(word_list),
+        "word_count": len(word_list),
+        "status_list": ACTIVE_EVENT_STATUS_LIST,
+        "limit": limit,
+    }
+    # Đếm số từ khớp: cộng (khớp từ thứ i ? 1 : 0) cho từng từ, mỗi từ là 1 tham số
+    matched_part_list = []
+    for index in range(len(word_list)):
+        params["word_" + str(index)] = word_list[index]
+        matched_part_list.append(
+            "(words @@ plainto_tsquery('simple', %(word_" + str(index) + ")s))::int"
+        )
 
-    # Chữ dùng để tìm của 1 sự kiện: tên + mô tả + thể loại + thành phố
+    # Chữ dùng để tìm của 1 sự kiện: tên + mô tả + thể loại + thành phố, đã bỏ dấu
     event_words = (
-        "to_tsvector('simple', e.name || ' ' || COALESCE(e.description, '')"
-        " || ' ' || c.name || ' ' || v.city)"
+        "to_tsvector('simple', translate(normalize(e.name || ' ' || COALESCE(e.description, '')"
+        f" || ' ' || c.name || ' ' || v.city, NFC), '{VIETNAMESE_ACCENTED}', '{VIETNAMESE_PLAIN}'))"
     )
-    sql = f"""
-    SELECT e.id,
-           ts_rank({event_words}, websearch_to_tsquery('simple', %(query_text)s)) AS keyword_score
-    FROM events e
-    JOIN categories c ON c.id = e.categories_id
-    JOIN venues v ON v.id = e.venues_id
-    WHERE {event_words} @@ websearch_to_tsquery('simple', %(query_text)s)
-    """
+    not_ended_condition = ""
     if only_not_ended == True:
-        sql = sql + f" AND e.status = ANY(%(status_list)s) AND e.end_time > {NOW_UTC}"
-    sql = sql + " ORDER BY keyword_score DESC, e.id LIMIT %(limit)s"
-    params = {"query_text": query_text, "status_list": ACTIVE_EVENT_STATUS_LIST, "limit": limit}
+        not_ended_condition = f"WHERE e.status = ANY(%(status_list)s) AND e.end_time > {NOW_UTC}"
+    sql = f"""
+    SELECT id,
+           ts_rank(words, websearch_to_tsquery('simple', %(query_text)s)) AS keyword_score,
+           {" + ".join(matched_part_list)} AS matched_words,
+           %(word_count)s AS word_count
+    FROM (
+        SELECT e.id, {event_words} AS words
+        FROM events e
+        JOIN categories c ON c.id = e.categories_id
+        JOIN venues v ON v.id = e.venues_id
+        {not_ended_condition}
+    ) AS event_text
+    WHERE words @@ websearch_to_tsquery('simple', %(query_text)s)
+    ORDER BY keyword_score DESC, id
+    LIMIT %(limit)s
+    """
     return run_query(sql, params)
 
 
@@ -228,3 +294,22 @@ def find_hot_events_in_db(skip_event_id_list, min_days, limit):
         "limit": limit,
     }
     return run_query(sql, params)
+
+
+def get_upcoming_event_ids(skip_event_id_list, limit):
+    # Các sự kiện CHƯA KẾT THÚC, sắp diễn ra trước đứng trước (dùng lấp chỗ trống
+    # cho mục "Gợi ý cho bạn" khi user chưa có đủ sự kiện yêu thích / giống / hot)
+    sql = f"""
+    SELECT id FROM events
+    WHERE status = ANY(%(status_list)s)
+      AND end_time > {NOW_UTC}
+      AND id <> ALL(%(skip_event_id_list)s::int[])
+    ORDER BY start_time, id
+    LIMIT %(limit)s
+    """
+    params = {
+        "status_list": ACTIVE_EVENT_STATUS_LIST,
+        "skip_event_id_list": skip_event_id_list,
+        "limit": limit,
+    }
+    return [row["id"] for row in run_query(sql, params)]

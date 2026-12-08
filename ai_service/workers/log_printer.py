@@ -16,7 +16,7 @@
 #   │                           điểm sự kiện 34: 4.00 -> 14.00 (+10.00)
 #   │ 29/11 12:53:20  VIEW      Sự kiện 99 · xem 2s -> 0.20 điểm (dưới 3s, coi như bấm nhầm)
 #   │                           ⏱ đóng phiên 634a348e (quá 30 phút), trừ card không được bấm:
-#   │                              card #3 · sự kiện 7: -0.30 / log2(4) = -0.15
+#   │                              part 0: 2 card lướt qua, mỗi card -0.02 x 1 = -0.02 (12, 7)
 #   │                           điểm sự kiện 99: 0.00 -> 0.20 (+0.20)
 #   └─ Điểm cao nhất: #34 14.00 (đã mua) · #12 3.00 · #99 0.20 · #7 -0.15
 #
@@ -24,16 +24,13 @@
 # chỉ gọi từng log một rồi so điểm trước / sau. Kết quả giống hệt gọi cả danh sách 1 lần,
 # vì update_user_with_logs xử lý lần lượt từng log và mọi trạng thái đều nằm trong user_data.
 
-# thư viện chuẩn Python: math - log2 để in công thức trừ điểm card bị bỏ qua
-import math
-
 # thư viện chuẩn Python: threading - khóa in (nhiều thread worker in cùng lúc không bị lẫn dòng)
 import threading
 
 # thư viện chuẩn Python: time - đổi thời gian log thành giờ:phút:giây
 import time
 
-# từ file: config.py - các con số của công thức điểm, số sự kiện in ở cuối mỗi user
+# từ file: config.py - các con số của công thức điểm
 from config import (
     MISCLICK_SECONDS,
     VIEW_REPEAT_MINUTES,
@@ -41,7 +38,8 @@ from config import (
     BUY_SCORE,
     SESSION_CLOSE_MINUTES,
     SKIP_MINUS_SCORE,
-    LOG_PRINT_TOP_EVENTS,
+    SEARCH_CLICK_SCORE,
+    FEED_CLOSE_GRACE_SECONDS,
 )
 
 # từ file: schemas/log_schema.py, schemas/score_schema.py - cấu trúc 1 log, cấu trúc điểm user
@@ -49,7 +47,18 @@ from schemas.log_schema import ActionLog, ShowLog
 from schemas.score_schema import UserScoreData
 
 # từ file: services/score_service.py - tính điểm từ log, giảm điểm theo ngày, điểm 1 lần xem
-from services.score_service import update_user_with_logs, reduce_score_by_time, get_view_score
+from services.score_service import (
+    update_user_with_logs,
+    reduce_score_by_time,
+    get_view_score,
+    get_session_score_changes,
+    get_session_kind,
+    get_card_page_list,
+)
+
+# ====== Hằng số chỉ dùng trong file này ======
+# Cuối mỗi user in bấy nhiêu sự kiện có điểm cao nhất
+LOG_PRINT_TOP_EVENTS = 5
 
 # Các thread worker dùng chung 1 khóa: thread nào in thì in trọn khối của mình rồi mới tới thread khác
 print_lock = threading.Lock()
@@ -92,6 +101,10 @@ def take_snapshot(user_data: UserScoreData, at_time: float) -> tuple[dict, dict]
         session_by_id[session_id] = {
             "shown": list(session_data["shown"]),
             "clicked": list(session_data["clicked"]),
+            "pages": list(get_card_page_list(session_data)),
+            "kind": get_session_kind(session_data),
+            "bonus": list(session_data.get("bonus", [])),
+            "close_at": session_data.get("close_at"),
         }
     return score_by_event, session_by_id
 
@@ -127,9 +140,28 @@ def describe_action(user_data: UserScoreData, log_data: ActionLog | ShowLog) -> 
     if action == "SHOW":
         id_text = ", ".join(str(event_id) for event_id in log_data["shown_event_ids"])
         close_clock = format_clock(log_data["time"] + SESSION_CLOSE_MINUTES * 60)
+        session_text = format_session(log_data["session_id"])
+        card_count = len(log_data["shown_event_ids"])
+        if log_data.get("kind", "RECOMMEND") == "SEARCH":
+            return (
+                f"Tìm kiếm ra {card_count} kết quả: {id_text}"
+                f" -> mở phiên tìm kiếm {session_text} (hết hạn {close_clock})"
+            )
+        page = log_data.get("page", 0)
+        kind = log_data.get("kind", "RECOMMEND")
+        if kind != "FEED":
+            return (
+                f"Gợi ý {card_count} card: {id_text}"
+                f" -> mở phiên {session_text} (hết hạn {close_clock})"
+            )
+        if page == 0:
+            return (
+                f"Gợi ý cho bạn, part 0 ({card_count} card): {id_text}"
+                f" -> mở phiên {session_text} (hết hạn {close_clock})"
+            )
         return (
-            f"Gợi ý {len(log_data['shown_event_ids'])} card: {id_text}"
-            f" -> mở phiên {format_session(log_data['session_id'])} (hết hạn {close_clock})"
+            f"Bấm Xem thêm -> part {page} ({card_count} card): {id_text}"
+            f" -> phiên {session_text}, gia hạn tới {close_clock}"
         )
     if action == "VIEW":
         return describe_view(user_data, log_data)
@@ -146,42 +178,60 @@ def describe_action(user_data: UserScoreData, log_data: ActionLog | ShowLog) -> 
 def describe_closed_sessions(
     before_sessions: dict, after_sessions: dict, before_scores: dict, after_scores: dict
 ) -> list[str]:
-    # Các phiên vừa bị đóng khi tính log này, card nào bị trừ bao nhiêu
+    # Các phiên vừa bị đóng khi tính log này, card nào bị trừ / được cộng bao nhiêu
     # Nhận: phiên và điểm trước / sau log. Trả về: các dòng cần in
     line_list = []
     for session_id in before_sessions:
         if session_id in after_sessions:
             continue
         session_data = before_sessions[session_id]
+        change_by_id = get_session_score_changes(session_data)
+        reason = f"quá {SESSION_CLOSE_MINUTES} phút"
+        if session_data["close_at"] is not None:
+            reason = "user đã mở lại mục Gợi ý cho bạn"
+        title = f"{DETAIL_INDENT}⏱ đóng phiên {format_session(session_id)} ({reason})"
+        if session_data["kind"] == "SEARCH":
+            line_list.append(title + ": phiên tìm kiếm -> không trừ điểm")
+            continue
+        if len(change_by_id) == 0:
+            line_list.append(title + ": không bấm card nào -> không đổi điểm")
+            continue
+        page_list = session_data["pages"]
+        deepest_page = 0
+        for index in range(len(session_data["shown"])):
+            if session_data["shown"][index] in session_data["clicked"]:
+                deepest_page = max(deepest_page, page_list[index])
         line_list.append(
-            f"{DETAIL_INDENT}⏱ đóng phiên {format_session(session_id)}"
-            f" (quá {SESSION_CLOSE_MINUTES} phút), trừ card không được bấm:"
+            title + f": card được bấm sâu nhất ở part {deepest_page},"
+            " trừ card lướt qua ở part đó và các part trước, cộng đúng bấy nhiêu cho card được bấm"
         )
-        skipped_count = 0
+        # Gom theo part: mỗi part 1 dòng
+        skipped_by_page = {}
+        clicked_text_list = []
         for index in range(len(session_data["shown"])):
             event_id = session_data["shown"][index]
-            if event_id in session_data["clicked"]:
+            if event_id not in change_by_id:
                 continue
-            position = index + 1
-            minus_score = SKIP_MINUS_SCORE / math.log2(position + 1)
-            line = (
-                f"{DETAIL_INDENT}   card #{position} · sự kiện {event_id}:"
-                f" -{SKIP_MINUS_SCORE:.2f} / log2({position + 1}) = -{minus_score:.2f}"
+            change = change_by_id[event_id]
+            if change < 0:
+                skipped_by_page.setdefault(page_list[index], []).append(event_id)
+            else:
+                clicked_text_list.append(
+                    f"sự kiện {event_id} (part {page_list[index]}) {change:+.2f}"
+                )
+        for page in sorted(skipped_by_page):
+            id_list = skipped_by_page[page]
+            times = deepest_page - page + 1
+            id_text = ", ".join(str(event_id) for event_id in id_list)
+            line_list.append(
+                f"{DETAIL_INDENT}   part {page}: {len(id_list)} card lướt qua, mỗi card"
+                f" -{SKIP_MINUS_SCORE:.2f} x {times} = {-SKIP_MINUS_SCORE * times:+.2f} ({id_text})"
             )
-            # Điểm bị trừ tại lúc phiên hết hạn, nên nếu phiên hết hạn đã lâu thì
-            # tới bây giờ phần bị trừ đã giảm bớt theo ngày
-            event_key = str(event_id)
-            real_change = after_scores.get(event_key, 0.0) - before_scores.get(event_key, 0.0)
-            if abs(real_change + minus_score) > 0.005:
-                line = line + f" (tính tại lúc hết phiên, tới giờ còn {real_change:+.2f})"
-            line_list.append(line)
-            skipped_count = skipped_count + 1
-        if skipped_count == 0:
-            line_list.append(f"{DETAIL_INDENT}   (user đã bấm hết các card, không trừ gì)")
+        line_list.append(f"{DETAIL_INDENT}   được bấm: " + " · ".join(clicked_text_list))
     return line_list
 
 
-def describe_click(log_data: ActionLog, after_sessions: dict) -> str:
+def describe_click(log_data: ActionLog, before_sessions: dict, after_sessions: dict) -> str:
     # Hành động này có được đánh dấu "đã bấm" trong 1 phiên gợi ý không
     # Nhận: log hành động, các phiên sau khi tính log. Trả về: 1 dòng ("" nếu không đến từ gợi ý)
     session_id = log_data["session_id"]
@@ -196,8 +246,23 @@ def describe_click(log_data: ActionLog, after_sessions: dict) -> str:
     if log_data["event_id"] not in shown_list:
         return ""
     position = shown_list.index(log_data["event_id"]) + 1
+    if after_sessions[session_id]["kind"] == "SEARCH":
+        before_bonus = before_sessions.get(session_id, {}).get("bonus", [])
+        if log_data["event_id"] in after_sessions[session_id]["bonus"] and log_data[
+            "event_id"
+        ] not in before_bonus:
+            return (
+                f"{DETAIL_INDENT}bấm từ kết quả #{position} của phiên tìm kiếm"
+                f" {format_session(session_id)} -> thưởng +{SEARCH_CLICK_SCORE:.2f}"
+            )
+        return (
+            f"{DETAIL_INDENT}bấm từ kết quả #{position} của phiên tìm kiếm"
+            f" {format_session(session_id)} -> không thưởng thêm (xem dưới {MISCLICK_SECONDS}s"
+            " hoặc đã được thưởng trong 30 phút qua)"
+        )
+    page = after_sessions[session_id]["pages"][position - 1]
     return (
-        f"{DETAIL_INDENT}bấm từ card #{position} của phiên {format_session(session_id)}"
+        f"{DETAIL_INDENT}bấm từ card #{position} (part {page}) của phiên {format_session(session_id)}"
         " -> card này không bị trừ điểm"
     )
 
@@ -224,8 +289,18 @@ def update_one_log_and_describe(
     line_list.extend(
         describe_closed_sessions(before_sessions, after_sessions, before_scores, after_scores)
     )
+    # Part 0 mới của mục "Gợi ý cho bạn": các phiên FEED cũ được hẹn giờ đóng
+    for session_id in after_sessions:
+        old_session = before_sessions.get(session_id)
+        close_at = after_sessions[session_id]["close_at"]
+        if old_session is not None and old_session["close_at"] is None and close_at is not None:
+            line_list.append(
+                f"{DETAIL_INDENT}user mở lại mục Gợi ý cho bạn -> phiên {format_session(session_id)}"
+                f" sẽ đóng và tính điểm lúc {format_clock(close_at)}"
+                f" (chờ {FEED_CLOSE_GRACE_SECONDS}s cho log VIEW tới kịp)"
+            )
     if action != "SHOW":
-        click_line = describe_click(log_data, after_sessions)
+        click_line = describe_click(log_data, before_sessions, after_sessions)
         if click_line != "":
             line_list.append(click_line)
     if action != "SHOW":

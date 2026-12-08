@@ -41,19 +41,19 @@ CREATE INDEX IF NOT EXISTS idx_organizer_ai_subscriptions_organizer ON organizer
 -- Mỗi lần gọi LLM ghi 1 dòng: số token đã dùng (quota = hạn mức tháng - tổng token từ đầu tháng)
 CREATE TABLE IF NOT EXISTS ai_usage (
     id SERIAL PRIMARY KEY,
-    organizer_id INTEGER NOT NULL REFERENCES users(id),
-    ai_conversations_id INTEGER REFERENCES ai_conversations(id),
+    users_id INTEGER NOT NULL REFERENCES users(id),
+    ai_conversations_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
     input_tokens INTEGER NOT NULL,
     output_tokens INTEGER NOT NULL,
     created_at TIMESTAMP NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_ai_usage_organizer_time ON ai_usage (organizer_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage (users_id, created_at);
 
 -- Log mỗi câu hỏi: AI trả về gì, SQL chạy ra sao. Để xem lại câu nào AI làm sai, cải thiện prompt. Không hiện cho người dùng
 CREATE TABLE IF NOT EXISTS ai_query_logs (
     id SERIAL PRIMARY KEY,
-    organizer_id INTEGER NOT NULL REFERENCES users(id),
-    ai_conversations_id INTEGER REFERENCES ai_conversations(id),
+    users_id INTEGER NOT NULL REFERENCES users(id),
+    ai_conversations_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
     question VARCHAR(1000) NOT NULL,
     answer_type VARCHAR(20) NOT NULL,         -- sql / clarify / refuse
     sql_text TEXT NOT NULL,
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS ai_query_logs (
     model_name VARCHAR(100) NOT NULL,
     created_at TIMESTAMP NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_ai_query_logs_organizer_time ON ai_query_logs (organizer_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_query_logs_user_time ON ai_query_logs (users_id, created_at);
 
 -- Gói mẫu (chỉ thêm khi bảng còn trống)
 INSERT INTO ai_plans (name, monthly_token_limit, price)
@@ -85,10 +85,11 @@ REVOKE EXECUTE ON FUNCTION set_config(text, text, boolean) FROM PUBLIC;
 -- Các bảng được ĐỌC (bảng không có trong danh sách: refresh_tokens, refund_bank_accounts, notifications, ai_*... -> bị từ chối)
 GRANT SELECT ON categories, venues, events, ticket_types, event_guests, event_staffs,
                 bookings, booking_items, tickets, payments, payment_finances, refunds,
-                organizer_wallets, withdrawal_requests, user_event_interactions
+                organizer_wallets, withdrawal_requests
 TO ai_readonly;
 -- Bảng users: chỉ đọc vài cột, KHÔNG có email, số điện thoại, mật khẩu
-GRANT SELECT (id, full_name, role, city, gender, date_of_birth) ON users TO ai_readonly;
+-- avatar_url: ảnh đại diện, để chatbot vẽ card khách hàng có ảnh
+GRANT SELECT (id, full_name, role, city, gender, date_of_birth, avatar_url) ON users TO ai_readonly;
 
 
 -- ---------------------------------------------------------------------------------------------------
@@ -126,12 +127,6 @@ CREATE POLICY ai_event_guests ON event_guests FOR SELECT TO ai_readonly
 ALTER TABLE event_staffs ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS ai_event_staffs ON event_staffs;
 CREATE POLICY ai_event_staffs ON event_staffs FOR SELECT TO ai_readonly
-    USING (events_id IN (SELECT id FROM events));
-
--- Lượt xem / tương tác của khách với sự kiện của mình
-ALTER TABLE user_event_interactions ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS ai_user_event_interactions ON user_event_interactions;
-CREATE POLICY ai_user_event_interactions ON user_event_interactions FOR SELECT TO ai_readonly
     USING (events_id IN (SELECT id FROM events));
 
 -- Đơn đặt vé -> chi tiết đơn -> vé, thanh toán -> tiền chia, hoàn tiền: nối tiếp từ sự kiện của mình

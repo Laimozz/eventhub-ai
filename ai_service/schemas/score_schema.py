@@ -17,7 +17,8 @@
 #              "view_window_start": 1764390000.1, "view_window_best": 2.5}
 #     },
 #     "sessions": {
-#       "634a348e...": {"time": 1764393000.0, "shown": [12, 34, 7], "clicked": [34]}
+#       "634a348e...": {"time": 1764393000.0, "shown": [12, 34, 7], "pages": [0, 0, 1],
+#                       "clicked": [34], "kind": "RECOMMEND"}
 #     }
 #   }
 #
@@ -46,11 +47,16 @@ class ViewScoreResult(TypedDict):
     window_best: float  # giá trị mới cho ScoreItem.view_window_best
 
 
-class SessionData(TypedDict):
-    # 1 phiên gợi ý đang mở (tạo từ ShowLog), chờ tới lúc đóng để trừ điểm sự kiện bị bỏ qua
-    time: float  # lúc cho user xem danh sách gợi ý
-    shown: list[int]  # các sự kiện đã cho xem, theo thứ tự card
-    clicked: list[int]  # các sự kiện user đã bấm vào (không bị trừ điểm)
+class SessionData(TypedDict, total=False):
+    # 1 phiên đang mở (tạo từ ShowLog), chờ tới lúc đóng để đổi điểm (xem get_session_score_changes).
+    # Phiên cũ lưu trước khi có "pages", "kind" vẫn đọc được (coi là phiên gợi ý 1 trang)
+    time: float  # lúc tải trang gần nhất của phiên (đóng phiên sau SESSION_CLOSE_MINUTES phút)
+    shown: list[int]  # các sự kiện đã cho xem, theo thứ tự card (nối tiếp qua các trang)
+    pages: list[int]  # part của từng card trong "shown" (part đầu là 0)
+    clicked: list[int]  # các sự kiện user đã bấm vào (được cộng phần điểm card bị lướt qua mất đi)
+    kind: str  # FEED (mục "Gợi ý cho bạn") / RECOMMEND (mục gợi ý khác) / SEARCH (tìm kiếm)
+    close_at: float  # phiên FEED: user đã mở phiên FEED mới -> đóng phiên này lúc close_at
+    bonus: list[int]  # phiên SEARCH: các sự kiện đã được cộng điểm thưởng tìm kiếm
 
 
 class UserScoreData(TypedDict):

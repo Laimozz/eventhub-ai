@@ -16,11 +16,14 @@ from psycopg2.extras import execute_values
 # từ file: repositories/base_db.py - chạy 1 câu SELECT, chạy 1 câu SQL thay đổi dữ liệu
 from repositories.base_db import run_query, run_update
 
-# từ file: config.py - thông tin kết nối DB, số dòng tối đa trong 1 câu INSERT
-from config import DB_CONFIG, SCORE_INSERT_PAGE_SIZE
+# từ file: config.py - thông tin kết nối DB
+from config import DB_CONFIG
 
 # từ file: schemas/score_schema.py - cấu trúc điểm của user
 from schemas.score_schema import UserScoreData, ScoreItem
+
+# ====== Hằng số chỉ dùng trong file này ======
+SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dòng
 
 # Thời gian lưu dạng số giây tính từ 1970 (giống time.time() trong Python),
 # để đọc ra là dùng ngay cho công thức điểm, không phải đổi qua lại kiểu ngày giờ.

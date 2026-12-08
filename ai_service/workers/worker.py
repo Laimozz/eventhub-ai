@@ -19,17 +19,13 @@ import json
 # thư viện: psycopg2 - bắt lỗi DB khi ghi điểm (để thread không chết)
 import psycopg2
 
-# từ file: config.py - số phần chia, thư mục pending/done,
-# thời gian nghỉ, chu kỳ ghi điểm, số user giữ trên RAM, hàm make_folders (tạo thư mục)
+# từ file: config.py - số phần chia, thư mục pending/done, chu kỳ ghi điểm, hàm make_folders
 from config import (
     NUMBER_OF_PART,
     PENDING_FOLDER,
     DONE_FOLDER,
-    WORKER_SLEEP_SECONDS,
     SCORE_SAVE_SECONDS,
-    USER_CACHE_MAX_SIZE,
     LOG_PRINT_ENABLED,
-    LOG_PRINT_MAX_PER_BATCH,
     make_folders,
 )
 
@@ -49,6 +45,14 @@ from services.score_service import (
 
 # từ file: workers/log_printer.py - tính điểm và in từng log ra màn hình cho dễ đọc khi trình bày
 from workers.log_printer import update_user_and_describe, print_batch
+
+# ====== Hằng số chỉ dùng trong file này ======
+WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
+# Mỗi thread worker giữ điểm của các user đã đọc trên RAM (không phải đọc lại DB mỗi lần).
+# Quá bấy nhiêu user thì xóa bớt RAM, lần sau đọc lại từ DB.
+USER_CACHE_MAX_SIZE = 20000
+# 1 file lô in tối đa bấy nhiêu log, phần còn lại vẫn tính điểm bình thường nhưng không in
+LOG_PRINT_MAX_PER_BATCH = 30
 
 
 def update_scores_from_batch(

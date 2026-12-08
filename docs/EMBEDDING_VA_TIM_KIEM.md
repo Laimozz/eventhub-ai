@@ -85,13 +85,13 @@ vector_đã_trừ(e)  = chuẩn_hóa(vector(e) − vector_trung_bình)
 - **Model MiniLM (đang dùng cho gợi ý liên quan) không cần bước này:** cosine của nó đã trải rộng (0.02 đến 0.88), và trừ trung bình còn làm nó giảm nhẹ (81.0% xuống 79.0%). Vì vậy dịch vụ không dùng bước này nữa, chỉ còn đo trong `e2e_test/embedding_models/evaluate_search.py` để so sánh.
 - Ví dụ "giống sự kiện EDM 12": với e5-small, mọi kết quả đều có cosine khoảng 0.90 nên khó phân biệt. Với MiniLM, EDM Đà Nẵng đứng đầu với 0.69, tách hẳn khỏi các kết quả sau (0.56, 0.45).
 
-### `GET /recommend/related/{user_id}`: liên quan tới sở thích của user
+### `GET /recommend/feed`: mục "Gợi ý cho bạn" (giống sở thích của user)
 ```
-sự kiện gốc: tối đa 3 sự kiện mua trong 90 ngày (trọng số 1) + 3 sự kiện điểm yêu thích cao nhất (trọng số = điểm / điểm cao nhất)
-điểm liên quan(e) = Σ trọng_số_gốc × cosine(vector_liên_quan(gốc), vector_liên_quan(e)) / Σ trọng_số_gốc
+sự kiện gốc: 6 sự kiện điểm yêu thích cao nhất (mới mua: trọng số 1, còn lại: điểm / điểm cao nhất)
+điểm giống(e) = Σ trọng_số_gốc × cosine(vector_liên_quan(gốc), vector_liên_quan(e)) / Σ trọng_số_gốc
 vector_liên_quan = vector của model gợi ý liên quan (MiniLM)
 ```
-Chỉ giữ sự kiện chưa kết thúc. Bỏ ra: sự kiện gốc, sự kiện đã mua, sự kiện đã nằm trong nhóm "đang quan tâm", sự kiện bị điểm âm.
+Tính 1 lần nhân ma trận (mọi sự kiện × các gốc), xếp giảm dần, bỏ các sự kiện đã lấy ở part trước nên mỗi lần bấm "Xem thêm" ra sự kiện mới, giống ít dần. Chỉ giữ sự kiện chưa kết thúc. Bỏ ra: sự kiện gốc, sự kiện đã mua, sự kiện bị điểm âm.
 
 ### `GET /recommend/similar/{event_id}`: giống 1 sự kiện
 Dùng cho mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện. Lấy các sự kiện có cosine (trên vector của model gợi ý liên quan) lớn nhất với sự kiện đó, chưa kết thúc.

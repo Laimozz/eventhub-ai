@@ -5,11 +5,10 @@
 # Quyền của từng API:
 #   POST /log                  : user đã đăng nhập (JWT), chỉ gửi VIEW, user lấy từ JWT
 #   POST /internal/log         : chỉ backend (X-Internal-Key), gửi CHECKOUT / BUY
-#   GET  /recommend/interest   : user đã đăng nhập (JWT), gợi ý cho chính user đó
-#   GET  /recommend/related    : user đã đăng nhập (JWT)
-#   GET  /recommend/hot        : ai cũng xem được (có JWT thì ẩn sự kiện user đã mua / hay bỏ qua)
+#   GET  /recommend/feed       : ai cũng xem được (mục "Gợi ý cho bạn", 12 sự kiện / trang;
+#                                khách chưa đăng nhập chỉ có sự kiện hot / sắp diễn ra)
 #   GET  /recommend/similar/.. : ai cũng xem được
-#   GET  /search               : ai cũng xem được
+#   GET  /search               : ai cũng xem được (có JWT thì tạo phiên tìm kiếm để cộng điểm)
 #   GET  /queue-size, /vector-status : chỉ backend (xem tình trạng hệ thống)
 
 # thư viện: fastapi - gom nhiều API vào 1 nhóm (APIRouter), báo lỗi HTTP (HTTPException),
@@ -25,8 +24,6 @@ import time
 # thư viện chuẩn Python: uuid - tạo mã phiên gợi ý không bị trùng
 import uuid
 
-# từ file: config.py - số gợi ý mặc định, các hành động backend được gửi
-from config import DEFAULT_TOP_K, BACKEND_ACTION_LIST
 
 # từ file: routers/dependencies.py - kiểm tra quyền
 from routers.dependencies import get_current_user, get_optional_user, check_internal_key
@@ -38,6 +35,7 @@ from schemas.recommend_schema import (
     LogResponse,
     QueueSizeResponse,
     RecommendResponse,
+    FeedResponse,
     SearchResponse,
     VectorStatusResponse,
 )
@@ -50,15 +48,25 @@ from workers.log_queue import log_queue
 
 # từ file: services/recommend_service.py - 3 phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm bằng chữ
 from services.recommend_service import (
-    get_interested_events,
-    get_related_events,
-    get_hot_events,
     get_similar_events,
     get_events_by_text,
+    get_feed_page,
 )
 
 # từ file: services/vector_sync_service.py - xem tình trạng vector
 from services.vector_sync_service import get_vector_status
+
+# ====== Hằng số chỉ dùng trong file này ======
+DEFAULT_TOP_K = 6  # mỗi API trả về bao nhiêu sự kiện nếu không truyền top_k
+# Hành động user được phép gửi lên API /log
+#   VIEW     : xem trang chi tiết sự kiện (frontend gửi khi rời trang, kèm số giây xem)
+#   CHECKOUT : bắt đầu đặt vé (backend gửi khi tạo booking PENDING)
+#   BUY      : mua vé thành công (backend gửi 1 lần khi booking chuyển sang PAID)
+# Ai được gửi hành động nào:
+#   VIEW              : frontend gửi thẳng lên POST /log, user lấy từ JWT
+#   CHECKOUT, BUY     : chỉ backend gửi lên POST /internal/log (kèm X-Internal-Key),
+#                       để không ai giả "đã mua vé"
+BACKEND_ACTION_LIST = ["CHECKOUT", "BUY"]
 
 # hàm thư viện fastapi: tạo nhóm API, main.py gắn nhóm này vào app
 router = APIRouter()
@@ -75,26 +83,31 @@ def add_log_to_queue(log_data: ActionLog | ShowLog):
     return True
 
 
-def create_session(user_id, event_list):
-    # Tạo phiên gợi ý: ghi lại những sự kiện vừa cho user xem
-    # (log SHOW, đi qua hàng đợi, không ghi DB).
-    # Sau SESSION_CLOSE_MINUTES phút, sự kiện nào trong phiên không được bấm sẽ bị trừ điểm
+def create_session(user_id, event_list, session_id="", page=0, kind="RECOMMEND"):
+    # Ghi lại những sự kiện vừa cho user xem (log SHOW, đi qua hàng đợi, không ghi DB).
+    #   - session_id rỗng: mở phiên mới. Có sẵn (bấm "Xem thêm"): thêm trang `page` vào phiên đó
+    #   - kind: FEED (mục "Gợi ý cho bạn", nhiều part) / RECOMMEND (các mục gợi ý khác):
+    #           đóng phiên thì trừ card bị lướt qua /
+    #           SEARCH (tìm kiếm: bấm vào kết quả được cộng điểm thưởng)
     if user_id <= 0:
         return ""
     if len(event_list) == 0:
-        return ""
+        return session_id
 
     shown_event_id_list = []
     for event_data in event_list:
         shown_event_id_list.append(event_data["id"])
 
-    # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi 32 ký tự
-    session_id = uuid.uuid4().hex
+    if session_id == "":
+        # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi 32 ký tự
+        session_id = uuid.uuid4().hex
     log_data = ShowLog(
         user_id=user_id,
         action="SHOW",
         session_id=session_id,
         shown_event_ids=shown_event_id_list,
+        page=page,
+        kind=kind,
         time=time.time(),
     )
 
@@ -172,30 +185,26 @@ def get_queue_size():
 # response_model_exclude_none=True: trường điểm nào API không dùng (None) thì không trả về
 
 
-@router.get(
-    "/recommend/interest", response_model=RecommendResponse, response_model_exclude_none=True
-)
-def suggest_interested_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_current_user)):
-    # Phần 1: sự kiện user đang quan tâm (chưa kết thúc). Chỉ xem được của chính mình
-    event_list = get_interested_events(user_id, top_k, time.time())
-    return make_recommend_response(user_id, event_list)
-
-
-@router.get(
-    "/recommend/related", response_model=RecommendResponse, response_model_exclude_none=True
-)
-def suggest_related_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_current_user)):
-    # Phần 2: sự kiện liên quan tới sự kiện user đang quan tâm (chưa kết thúc)
-    event_list = get_related_events(user_id, top_k, time.time())
-    return make_recommend_response(user_id, event_list)
-
-
-@router.get("/recommend/hot", response_model=RecommendResponse, response_model_exclude_none=True)
-def suggest_hot_events(top_k: int = DEFAULT_TOP_K, user_id: int = Depends(get_optional_user)):
-    # Phần 3: sự kiện đang hot (vé đã bán / số ngày mở bán).
-    # Khách chưa đăng nhập cũng xem được (user_id = 0)
-    event_list = get_hot_events(user_id, top_k, time.time())
-    return make_recommend_response(user_id, event_list)
+@router.get("/recommend/feed", response_model=FeedResponse, response_model_exclude_none=True)
+def suggest_feed(
+    part_of_sections: int = 0, session_id: str = "", user_id: int = Depends(get_optional_user)
+):
+    # Mục "Gợi ý cho bạn", 12 sự kiện mỗi part:
+    #   part_of_sections = 0: mở phiên mới (6 sự kiện thích nhất + 6 sự kiện giống)
+    #   bấm "Xem thêm": gọi lại với part_of_sections + 1 và session_id vừa nhận
+    # Mỗi part ghi 1 log SHOW vào cùng phiên (kind FEED). Số part dùng để trừ điểm lấy từ
+    # log SHOW do server ghi, không tin số client gửi
+    session_id, part, event_list, has_more = get_feed_page(
+        user_id, session_id, part_of_sections, time.time()
+    )
+    create_session(user_id, event_list, session_id, part, "FEED")
+    return {
+        "user_id": user_id,
+        "session_id": session_id,
+        "part": part,
+        "has_more": has_more,
+        "event_list": event_list,
+    }
 
 
 @router.get(
@@ -213,13 +222,15 @@ def suggest_similar_events(
 
 
 @router.get("/search", response_model=SearchResponse, response_model_exclude_none=True)
-def search(q: str, top_k: int = 10):
-    # Tìm sự kiện CHƯA KẾT THÚC bằng chữ: lai vector + từ khóa, gộp bằng RRF
+def search(q: str, top_k: int = 10, user_id: int = Depends(get_optional_user)):
+    # Tìm sự kiện CHƯA KẾT THÚC bằng chữ: lai vector + từ khóa, gộp bằng RRF.
+    # User đã đăng nhập: mở phiên tìm kiếm, bấm vào kết quả sẽ được cộng điểm thưởng
     query_text = q.strip()
     if query_text == "":
-        return {"query": q, "event_list": []}
+        return {"query": q, "session_id": "", "event_list": []}
     event_list = get_events_by_text(query_text, top_k)
-    return {"query": q, "event_list": event_list}
+    session_id = create_session(user_id, event_list, "", 0, "SEARCH")
+    return {"query": q, "session_id": session_id, "event_list": event_list}
 
 
 @router.get(

@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from routers.dependencies import get_current_organizer
 
 # từ file: config.py - model LLM, độ dài câu hỏi tối đa
-from config import LLM_DEFAULT_MODEL, ALLOWED_LLM_MODEL_LIST, CHAT_MAX_QUESTION_LENGTH
+from config import LLM_DEFAULT_MODEL, CHAT_MAX_QUESTION_LENGTH
 
 # từ file: schemas/chat_schema.py - khuôn dữ liệu vào/ra
 from schemas.chat_schema import (
@@ -33,6 +33,9 @@ from services.chat_service import (
     get_chat_conversations,
     get_remaining_tokens,
 )
+
+# ====== Hằng số chỉ dùng trong file này ======
+ALLOWED_LLM_MODEL_LIST = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 # hàm thư viện fastapi: tạo nhóm API, main.py gắn nhóm này vào app
 router = APIRouter()

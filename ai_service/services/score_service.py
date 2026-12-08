@@ -6,8 +6,15 @@
 #                       chỉ tính lần xem có điểm cao nhất (chống F5)
 #   Bắt đầu đặt vé    : + CHECKOUT_SCORE
 #   Mua vé thành công : + BUY_SCORE, đánh dấu "bought" = True và lưu ngày mua "bought_time"
-#   Bỏ qua gợi ý      : - SKIP_MINUS_SCORE / log2(vị trí card + 1)
-#   (card càng ở dưới càng bị trừ ít, giống hệ số của NDCG)
+#   Bấm từ tìm kiếm   : xem từ MISCLICK_SECONDS giây trở lên -> + SEARCH_CLICK_SCORE (ngoài điểm xem),
+#                       mỗi sự kiện 1 lần trong lúc phiên tìm kiếm còn mở
+#   Đóng phiên gợi ý  : không bấm card nào -> không đổi điểm (user chỉ lướt qua).
+#                       Có bấm -> D = trang sâu nhất có card được bấm, card bị lướt qua ở trang k
+#                       (k <= D) trừ SKIP_MINUS_SCORE * (D - k + 1): phải bấm "Xem thêm" càng
+#                       nhiều lần thì card ở trên càng bị trừ nặng.
+#                       Tổng điểm bị trừ chia đều cộng cho các card được bấm:
+#                       trừ bao nhiêu cộng bấy nhiêu, tổng điểm của phiên không đổi.
+#                       Phiên tìm kiếm khi đóng không trừ điểm ai
 #   Giảm theo ngày    : điểm bây giờ = điểm cũ * 0.5 ^ (số ngày đã qua / DAYS_TO_HALF_SCORE)
 #
 # Mỗi sự kiện lưu: value (điểm), time (lúc lưu điểm đó),
@@ -18,9 +25,6 @@
 #   log đầu vào      : schemas/log_schema.py   (ActionLog, ShowLog)
 #   điểm 1 user      : schemas/score_schema.py (UserScoreData, ScoreItem, SessionData)
 #   lưu điểm vào DB  : repositories/score_repository.py
-
-# thư viện chuẩn Python: math - hàm log2 để trừ điểm ít dần theo vị trí card
-import math
 
 # từ file: schemas/log_schema.py - cấu trúc 1 log (hành động, phiên gợi ý)
 from schemas.log_schema import ActionLog, ShowLog
@@ -51,8 +55,13 @@ from config import (
     DAYS_TO_HALF_SCORE,
     SESSION_CLOSE_MINUTES,
     SKIP_MINUS_SCORE,
-    SCORE_REMOVE_BELOW,
+    SEARCH_CLICK_SCORE,
+    FEED_CLOSE_GRACE_SECONDS,
 )
+
+# ====== Hằng số chỉ dùng trong file này ======
+# Điểm (sau khi đã giảm theo ngày) gần bằng 0 hơn mức này thì xóa khỏi file cho gọn
+SCORE_REMOVE_BELOW = 0.05
 
 SECONDS_PER_DAY = 86400
 
@@ -168,44 +177,148 @@ def get_action_score(log_data: ActionLog) -> float:
     return 0.0
 
 
-def close_old_sessions(user_data: UserScoreData, now_time: float) -> None:
-    # Đóng các phiên gợi ý đã quá SESSION_CLOSE_MINUTES phút.
-    # Sự kiện nào có trong phiên mà user không bấm vào thì bị trừ SKIP_MINUS_SCORE điểm.
-    # Nhận: điểm của user, thời điểm hiện tại
-    # Trả về: không trả gì, sửa thẳng vào user_data (trừ điểm, xóa phiên đã đóng)
-    session_dict = user_data["sessions"]
-    close_seconds = SESSION_CLOSE_MINUTES * 60
+def get_session_kind(session_data: SessionData) -> str:
+    # Phiên cũ (trước khi có "kind") đều là phiên gợi ý
+    return session_data.get("kind", "RECOMMEND")
 
-    # --- Giai đoạn 1: lọc ra các phiên đã quá giờ ---
+
+def get_card_page_list(session_data: SessionData) -> list[int]:
+    # Trang của từng card (cùng thứ tự với "shown"). Phiên cũ chưa có "pages": coi như 1 trang
+    if "pages" in session_data and len(session_data["pages"]) == len(session_data["shown"]):
+        return session_data["pages"]
+    return [0] * len(session_data["shown"])
+
+
+def get_session_score_changes(session_data: SessionData) -> dict[int, float]:
+    # Điểm thay đổi của từng sự kiện khi đóng 1 phiên gợi ý.
+    # Luật: trừ điểm card này thì phải cộng cho card khác, không trừ suông:
+    #   - Phiên tìm kiếm, hoặc không bấm card nào: không đổi điểm. User chỉ lướt qua trang,
+    #     không có gì cho biết user chê các card này.
+    #   - Có bấm: gọi D = trang sâu nhất có card được bấm (trang đầu là 0).
+    #     Card bị lướt qua ở trang k <= D bị trừ SKIP_MINUS_SCORE * (D - k + 1):
+    #     user phải bấm "Xem thêm" (D - k) lần sau trang đó mới tìm được cái muốn xem.
+    #     Card ở trang sau D không bị trừ (tải thêm nhưng không bấm gì = chỉ lướt qua).
+    #     Tổng phần bị trừ chia đều cộng cho các card được bấm. Tổng thay đổi của phiên luôn = 0
+    #     nên điểm không bị kéo âm dần theo số lần tải trang.
+    # Nhận: 1 phiên. Trả về: {event_id: điểm thay đổi}, phiên không bấm gì thì rỗng
+    if get_session_kind(session_data) == "SEARCH":
+        return {}
+    shown_list = session_data["shown"]
+    page_list = get_card_page_list(session_data)
+    clicked_list = []
+    deepest_page = 0
+    for index in range(len(shown_list)):
+        event_id = shown_list[index]
+        if event_id in session_data["clicked"] and event_id not in clicked_list:
+            clicked_list.append(event_id)
+            deepest_page = max(deepest_page, page_list[index])
+    if len(clicked_list) == 0:
+        return {}
+
+    change_by_id = {}
+    total_minus = 0.0
+    for index in range(len(shown_list)):
+        event_id = shown_list[index]
+        page = page_list[index]
+        if event_id in clicked_list or event_id in change_by_id or page > deepest_page:
+            continue
+        # bấm ở trang 3 (D = 2): card trang 1 -0.06, trang 2 -0.04, trang 3 -0.02
+        minus_score = SKIP_MINUS_SCORE * (deepest_page - page + 1)
+        change_by_id[event_id] = -minus_score
+        total_minus = total_minus + minus_score
+
+    for event_id in clicked_list:
+        change_by_id[event_id] = total_minus / len(clicked_list)
+    return change_by_id
+
+
+def add_session_page(user_data: UserScoreData, log_data: ShowLog) -> None:
+    # Log SHOW: mở phiên mới, hoặc thêm 1 trang vào phiên đang mở (bấm "Xem thêm" dùng lại mã phiên).
+    # Phiên tính giờ đóng từ lần tải trang cuối.
+    # Log cũ (trước khi có "kind", "page") coi là phiên gợi ý 1 trang
+    kind = log_data.get("kind", "RECOMMEND")
+    page = log_data.get("page", 0)
+    session_id = log_data["session_id"]
+    session_dict = user_data["sessions"]
+    if session_id not in session_dict:
+        session_dict[session_id] = SessionData(
+            time=log_data["time"], shown=[], clicked=[], pages=[], kind=kind
+        )
+    session_data = session_dict[session_id]
+    page_list = list(get_card_page_list(session_data))
+    for event_id in log_data["shown_event_ids"]:
+        if event_id not in session_data["shown"]:
+            session_data["shown"].append(event_id)
+            page_list.append(page)
+    session_data["pages"] = page_list
+    session_data["time"] = log_data["time"]
+    if kind == "FEED" and page == 0:
+        mark_old_feed_sessions_to_close(user_data, session_id, log_data["time"])
+
+
+def get_session_close_time(session_data: SessionData) -> float:
+    # Lúc đóng phiên: SESSION_CLOSE_MINUTES phút sau lần tải part cuối,
+    # hoặc sớm hơn nếu user đã mở phiên FEED mới (close_at)
+    close_time = session_data["time"] + SESSION_CLOSE_MINUTES * 60
+    if "close_at" in session_data:
+        close_time = min(close_time, session_data["close_at"])
+    return close_time
+
+
+def mark_old_feed_sessions_to_close(user_data: UserScoreData, new_session_id: str, now_time: float):
+    # User mở phiên FEED mới (part 0): các phiên FEED cũ coi như xong, đóng sau
+    # FEED_CLOSE_GRACE_SECONDS giây (chờ log VIEW của sự kiện vừa xem tới kịp)
+    for session_id, session_data in user_data["sessions"].items():
+        if session_id == new_session_id or get_session_kind(session_data) != "FEED":
+            continue
+        if "close_at" not in session_data:
+            session_data["close_at"] = now_time + FEED_CLOSE_GRACE_SECONDS
+
+
+def get_search_bonus(user_data: UserScoreData, log_data: ActionLog) -> float:
+    # Điểm thưởng khi user bấm vào sự kiện từ kết quả tìm kiếm (log VIEW mang mã phiên tìm kiếm).
+    # Chỉ thưởng khi: sự kiện có trong kết quả của phiên đó, xem từ MISCLICK_SECONDS giây,
+    # và chưa được thưởng ở phiên tìm kiếm nào còn mở (tìm lại rồi bấm lại không cộng thêm).
+    # Ghi nhớ đã thưởng vào danh sách "bonus" của phiên.
+    session_dict = user_data["sessions"]
+    session_id = log_data["session_id"]
+    event_id = log_data["event_id"]
+    if session_id not in session_dict:
+        return 0.0
+    session_data = session_dict[session_id]
+    if get_session_kind(session_data) != "SEARCH" or event_id not in session_data["shown"]:
+        return 0.0
+    if log_data["view_seconds"] < MISCLICK_SECONDS:
+        return 0.0
+    for other_session in session_dict.values():
+        if event_id in other_session.get("bonus", []):
+            return 0.0
+    session_data["bonus"] = session_data.get("bonus", []) + [event_id]
+    return SEARCH_CLICK_SCORE
+
+
+def close_old_sessions(user_data: UserScoreData, now_time: float) -> None:
+    # Đóng các phiên gợi ý đã quá SESSION_CLOSE_MINUTES phút, đổi điểm theo
+    # get_session_score_changes (trừ card bị lướt qua, cộng đúng bấy nhiêu cho card được bấm).
+    # Nhận: điểm của user, thời điểm hiện tại
+    # Trả về: không trả gì, sửa thẳng vào user_data (đổi điểm, xóa phiên đã đóng)
+    session_dict = user_data["sessions"]
+
+    # --- Giai đoạn 1: lọc ra các phiên đã tới lúc đóng: quá giờ, hoặc phiên FEED cũ
+    # mà user đã mở phiên FEED mới (F5, bấm sự kiện rồi quay lại) ---
     old_session_id_list = []
     for session_id in session_dict:
         session_data = session_dict[session_id]
-        if now_time - session_data["time"] >= close_seconds:
+        if now_time >= get_session_close_time(session_data):
             old_session_id_list.append(session_id)
 
-    # --- Giai đoạn 2: trừ điểm các sự kiện bị bỏ qua rồi xóa phiên ---
+    # --- Giai đoạn 2: đổi điểm tại đúng lúc đóng phiên rồi xóa phiên ---
     for session_id in old_session_id_list:
         session_data = session_dict[session_id]
-
-        # Lọc ra sự kiện được gợi ý (shown) mà không được bấm
-        # (clicked), nhớ cả vị trí card (1, 2, 3...)
-        skipped_list = []
-        for index in range(len(session_data["shown"])):
-            event_id = session_data["shown"][index]
-            if event_id not in session_data["clicked"]:
-                skipped_list.append([event_id, index + 1])
-
-        # Trừ điểm tại đúng lúc phiên hết giờ.
-        # Card càng ở dưới thì user càng dễ chưa nhìn tới, nên trừ ít hơn:
-        # card 1: -0.30, card 2: -0.19, card 3: -0.15, card 6: -0.11
-        # (hệ số 1 / log2(vị trí + 1) giống NDCG)
-        close_time = session_data["time"] + close_seconds
-        for skipped in skipped_list:
-            event_id = skipped[0]
-            position = skipped[1]
-            minus_score = SKIP_MINUS_SCORE / math.log2(position + 1)
-            add_score(user_data, event_id, -minus_score, close_time)
-
+        close_time = get_session_close_time(session_data)
+        change_by_id = get_session_score_changes(session_data)
+        for event_id in change_by_id:
+            add_score(user_data, event_id, change_by_id[event_id], close_time)
         del session_dict[session_id]
 
 
@@ -220,11 +333,10 @@ def update_user_with_logs(user_data: UserScoreData, log_list: list[ActionLog | S
         # --- Bước 1: đóng các phiên cũ đã quá giờ trước khi xử lý log này ---
         close_old_sessions(user_data, log_time)
 
-        # --- Bước 2: log SHOW = API gợi ý vừa cho user xem 1 danh sách sự kiện -> lưu lại phiên ---
+        # --- Bước 2: log SHOW = API gợi ý / tìm kiếm vừa cho user xem 1 trang sự kiện
+        # -> mở phiên hoặc thêm trang vào phiên ---
         if log_data["action"] == "SHOW":
-            user_data["sessions"][log_data["session_id"]] = SessionData(
-                time=log_time, shown=log_data["shown_event_ids"], clicked=[]
-            )
+            add_session_page(user_data, log_data)
 
         # --- Bước 3: VIEW = user xem sự kiện ---
         # Cộng điểm (có chống F5), nhớ khoảng xem hiện tại
@@ -232,8 +344,13 @@ def update_user_with_logs(user_data: UserScoreData, log_list: list[ActionLog | S
             view_result = get_view_score_to_add(
                 user_data, log_data["event_id"], log_data["view_seconds"], log_time
             )
+            # Bấm từ kết quả tìm kiếm: cộng thêm điểm thưởng (chỉ thua mua vé)
+            search_bonus = get_search_bonus(user_data, log_data)
             score_item = add_score(
-                user_data, log_data["event_id"], view_result["score_to_add"], log_time
+                user_data,
+                log_data["event_id"],
+                view_result["score_to_add"] + search_bonus,
+                log_time,
             )
             score_item["view_window_start"] = view_result["window_start"]
             score_item["view_window_best"] = view_result["window_best"]

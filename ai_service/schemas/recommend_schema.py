@@ -47,12 +47,15 @@ class EventItem(BaseModel):
     address: str | None = None
     categoryName: str | None = None
     startingPrice: float  # giá vé rẻ nhất
+    status: str | None = None  # trạng thái sự kiện: APPROVED / ONGOING
+    salesStatus: str | None = None  # ON_SALE / SOLD_OUT / NOT_ON_SALE / SALES_ENDED / UNAVAILABLE
 
     # Mỗi API chỉ điền 1-2 trường điểm dưới đây, trường không dùng sẽ không xuất hiện
-    interestScore: float | None = None  # /recommend/interest: điểm yêu thích
-    relatedScore: float | None = None  # /recommend/related: độ liên quan
-    hotScore: float | None = None  # /recommend/hot: vé bán / số ngày mở bán
-    soldTicketCount: int | None = None  # /recommend/hot: số vé đã bán
+    feedSource: str | None = None  # /recommend/feed: favorite / similar / hot / upcoming
+    # Điểm theo nguồn của card trong mục "Gợi ý cho bạn" (feedSource)
+    interestScore: float | None = None  # favorite: điểm yêu thích
+    relatedScore: float | None = None  # similar: độ giống các sự kiện gốc
+    hotScore: float | None = None  # hot: vé bán / số ngày mở bán
     similarity: float | None = None  # /recommend/similar: độ giống (cosine)
     searchScore: float | None = None  # /search: điểm RRF
     vectorRank: int | None = None  # /search: hạng theo vector (0 = không có)
@@ -65,8 +68,19 @@ class RecommendResponse(BaseModel):
     event_list: list[EventItem]
 
 
+class FeedResponse(BaseModel):
+    user_id: int
+    session_id: str  # mã phiên, gửi lại khi bấm "Xem thêm" và khi user bấm vào card
+    part: int  # part vừa trả (0 = lần hiện đầu tiên, mỗi lần bấm "Xem thêm" tăng 1)
+    has_more: bool  # còn trang sau không
+    event_list: list[EventItem]
+
+
 class SearchResponse(BaseModel):
     query: str
+    # mã phiên tìm kiếm (chỉ khi đã đăng nhập và có kết quả): gửi kèm log VIEW khi user bấm vào
+    # kết quả, để sự kiện được cộng điểm thưởng tìm kiếm
+    session_id: str = ""
     event_list: list[EventItem]
 
 

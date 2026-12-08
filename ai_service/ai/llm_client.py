@@ -10,9 +10,16 @@ from google.genai import types
 
 # thư viện chuẩn Python: json - đổi chuỗi JSON Gemini trả về thành dict
 import json
+import os
 
-# từ file: config.py - số token tối đa, file prompt, thời gian chờ tối đa, mức suy nghĩ
-from config import LLM_MAX_TOKENS, CHAT_PROMPT_FILE, LLM_TIMEOUT_SECONDS, LLM_THINKING_LEVEL
+# từ file: config.py - mức suy nghĩ
+from config import LLM_THINKING_LEVEL
+
+# ====== Hằng số chỉ dùng trong file này ======
+# Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)
+LLM_TIMEOUT_SECONDS = 60
+LLM_MAX_TOKENS = 3000  # số token tối đa của 1 câu trả lời (gồm cả token suy nghĩ)
+CHAT_PROMPT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_prompt.md")
 
 # Khuôn câu trả lời: ép Gemini trả về JSON đúng dạng này
 # (structured output), để code đọc chắc chắn được.
@@ -33,8 +40,26 @@ ANSWER_SCHEMA = {
             "enum": ["none", "no_permission", "unsafe", "out_of_scope"],
         },
         "message": {"type": "string"},  # 1 câu tiếng Việt nói với nhà tổ chức
+        # Cách frontend hiện kết quả: cards (danh sách đối tượng có ảnh/tên),
+        # number (1 con số lớn), table (bảng thống kê), none (không có kết quả SQL)
+        "view": {"type": "string", "enum": ["cards", "number", "table", "none"]},
+        "title_column": {"type": "string"},  # cột chứa tên riêng -> frontend in đậm
+        "image_column": {"type": "string"},  # cột chứa link ảnh -> frontend hiện ảnh
+        "follow_up": {"type": "string"},  # câu hỏi mời đi tiếp ("Xem thêm 5 khách nữa không?")
+        "suggestions": {"type": "array", "items": {"type": "string"}},  # nút bấm gửi nhanh
     },
-    "required": ["type", "sql", "clarify_question", "refuse_reason", "message"],
+    "required": [
+        "type",
+        "sql",
+        "clarify_question",
+        "refuse_reason",
+        "message",
+        "view",
+        "title_column",
+        "image_column",
+        "follow_up",
+        "suggestions",
+    ],
     "additionalProperties": False,
 }
 
@@ -73,6 +98,11 @@ def make_refuse_answer(message):
         "clarify_question": "",
         "refuse_reason": "unsafe",
         "message": message,
+        "view": "none",
+        "title_column": "",
+        "image_column": "",
+        "follow_up": "",
+        "suggestions": [],
     }
 
 
@@ -148,3 +178,42 @@ def ask_llm_for_sql(question, history_list, model_name):
             answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi ngắn gọn hơn nhé.")
 
     return {"answer": answer, "input_tokens": input_tokens, "output_tokens": output_tokens}
+
+
+def ask_llm_for_answer(system_prompt, history_list, question, model_name, thinking_level):
+    # Trợ lý hỏi đáp (khách hàng, nhân viên, admin): Gemini trả lời bằng chữ, dựa trên
+    # dữ liệu server gửi kèm trong question. Không viết SQL, không có JSON schema.
+    # Trả về: {"text": câu trả lời ("" nếu lỗi / bị chặn), "input_tokens": số, "output_tokens": số}
+    content_list = []
+    for old_message in history_list:
+        role = "user"
+        if old_message["role"] == "assistant":
+            role = "model"
+        content_list.append(
+            types.Content(role=role, parts=[types.Part(text=old_message["content"])])
+        )
+    content_list.append(types.Content(role="user", parts=[types.Part(text=question)]))
+
+    try:
+        response = get_gemini_client().models.generate_content(
+            model=model_name,
+            contents=content_list,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                max_output_tokens=LLM_MAX_TOKENS,
+                temperature=0.3,
+                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+            ),
+        )
+    except Exception as error:
+        print("Lỗi khi gọi Gemini (trợ lý):", error)
+        return {"text": "", "input_tokens": 0, "output_tokens": 0}
+
+    usage = response.usage_metadata
+    input_tokens = 0
+    output_tokens = 0
+    if usage is not None:
+        input_tokens = (usage.prompt_token_count or 0) - (usage.cached_content_token_count or 0)
+        output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+    text = response.text or ""
+    return {"text": text.strip(), "input_tokens": input_tokens, "output_tokens": output_tokens}

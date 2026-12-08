@@ -29,7 +29,7 @@ Khuôn dữ liệu vào/ra của API nằm ở `schemas/`. Mỗi dòng code tố
 ```
 ai_service/
 ├── main.py                     tạo app, gắn các router, bật thread nền
-├── config.py                   mọi con số cấu hình, đọc file .env
+├── config.py                   cấu hình dùng chung, đọc file .env (hằng số chỉ 1 file dùng thì khai báo ngay đầu file đó)
 ├── setup_chat_db.py            chuẩn bị DB cho chatbot (chạy 1 lần)
 ├── routers/                    CONTROLLER: nhận request, kiểm tra đầu vào, gọi services
 │   ├── recommend_router.py         /log, /recommend/*, /search, /vector-status
@@ -99,8 +99,8 @@ Quy ước:
 
 | Ai gọi | Cách xác thực | API |
 |---|---|---|
-| Người dùng đã đăng nhập (frontend) | JWT do backend cấp: cookie `access_token` (trình duyệt tự gửi) hoặc header `Authorization: Bearer <token>`. AI service kiểm tra chữ ký HS256, hạn dùng, issuer, audience bằng `JWT_SECRET` chung với backend. **`user_id` luôn lấy từ JWT**, không bao giờ lấy từ body hay URL | `POST /log`, `GET /recommend/interest`, `GET /recommend/related` |
-| Ai cũng được (có JWT thì cá nhân hóa) | Không bắt buộc | `GET /recommend/hot`, `GET /recommend/similar/{event_id}`, `GET /search` |
+| Người dùng đã đăng nhập (frontend) | JWT do backend cấp: cookie `access_token` (trình duyệt tự gửi) hoặc header `Authorization: Bearer <token>`. AI service kiểm tra chữ ký HS256, hạn dùng, issuer, audience bằng `JWT_SECRET` chung với backend. **`user_id` luôn lấy từ JWT**, không bao giờ lấy từ body hay URL | `POST /log` |
+| Ai cũng được (có JWT thì cá nhân hóa) | Không bắt buộc | `GET /recommend/feed`, `GET /recommend/similar/{event_id}`, `GET /search` |
 | Chỉ backend Spring | Header `X-Internal-Key` (giống `INTERNAL_API_KEY` trong `.env`) | `POST /internal/log`, `GET /queue-size`, `GET /vector-status` |
 | Nhà tổ chức | JWT có `role = ORGANIZER` (frontend gọi thẳng), hoặc backend gọi thay với `X-Internal-Key` + `X-Organizer-Id` | `/chat/*` |
 
@@ -120,7 +120,7 @@ Ví dụ `vite.config.ts`:
 },
 ```
 
-(đặt trước dòng `'/api'`; khi deploy làm tương tự trên nginx). Frontend gọi `/api/ai-service/recommend/interest`,
+(đặt trước dòng `'/api'`; khi deploy làm tương tự trên nginx). Frontend gọi `/api/ai-service/recommend/feed`,
 không cần tự gắn token.
 
 ### `POST /log`: user xem trang chi tiết sự kiện (frontend gửi, cần JWT)
@@ -144,21 +144,18 @@ không cần tự gắn token.
 - `BUY`: backend gửi **đúng 1 lần** khi booking chuyển sang `PAID`.
 - Frontend không gọi được API này, nên không ai tự gửi "đã mua vé" để gian lận điểm.
 
-### 3 API gợi ý (tham số `top_k`, mặc định 6)
+### `GET /recommend/feed`: mục "Gợi ý cho bạn" ở trang chủ
 
-| API | Nội dung |
-|---|---|
-| `GET /recommend/interest` (cần JWT) | Sự kiện đang quan tâm (chưa kết thúc), kèm `interestScore` |
-| `GET /recommend/related` (cần JWT) | Sự kiện liên quan tới sự kiện đang quan tâm (chưa kết thúc), kèm `relatedScore` |
-| `GET /recommend/hot` | Sự kiện hot = vé đã bán / số ngày mở bán (chưa kết thúc), kèm `soldTicketCount`, `hotScore`. Có JWT thì ẩn sự kiện user đã mua / hay bỏ qua |
-
-Kết quả trả về:
+Tham số `part_of_sections` (0 = lần hiện đầu, mỗi lần bấm "Xem thêm" tăng 1) và `session_id` (lần đầu để trống,
+các lần sau gửi lại mã vừa nhận). Mỗi part 12 sự kiện: part 0 = 6 sự kiện user thích nhất + 6 sự kiện giống,
+các part sau giống ít dần, không lặp lại. Khách chưa đăng nhập nhận sự kiện hot / sắp diễn ra. Cách tính: `docs/CONG_THUC_DIEM_YEU_THICH.md` mục 2.
 
 ```json
-{ "user_id": 5, "session_id": "634a348e...", "event_list": [ { "id": 34, "name": "...", "thumbnailImageUrl": "...", "startTime": "...", "city": "...", "startingPrice": 200000.0, "categoryName": "...", "interestScore": 2.5 } ] }
+{ "user_id": 5, "session_id": "634a348e...", "part": 0, "has_more": true, "event_list": [ { "id": 34, "name": "...", "startTime": "...", "startingPrice": 200000.0, "feedSource": "favorite", "interestScore": 2.5 } ] }
 ```
 
-`session_id` để trống khi user chưa đăng nhập hoặc danh sách rỗng.
+`feedSource` cho biết sự kiện lấy từ đâu: `favorite` (kèm `interestScore`), `similar` (kèm `relatedScore`),
+`hot` (kèm `hotScore`), `upcoming`. User bấm vào card thì frontend gửi lại `session_id` trong `POST /log`.
 
 ### Gợi ý giống 1 sự kiện và tìm kiếm
 

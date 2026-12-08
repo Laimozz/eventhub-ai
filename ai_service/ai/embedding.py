@@ -13,8 +13,11 @@ import threading
 # thư viện chuẩn Python: functools - lru_cache nhớ kết quả của các câu chữ vừa đổi gần đây
 import functools
 
-# từ file: config.py - số câu chữ được nhớ
-from config import TEXT_VECTOR_CACHE_SIZE
+
+# ====== Hằng số chỉ dùng trong file này ======
+# Đổi chữ thành vector thì nhớ bấy nhiêu đoạn chữ gần đây
+# (câu tìm kiếm hay gặp không phải chạy model lại)
+TEXT_VECTOR_CACHE_SIZE = 1024
 
 model_by_name = {}
 # hàm thư viện threading: tạo khóa

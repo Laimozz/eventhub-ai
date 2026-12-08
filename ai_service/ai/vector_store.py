@@ -22,8 +22,11 @@ import threading
 # thư viện chuẩn Python: os - kiểm tra file, đổi tên file
 import os
 
-# từ file: config.py - đường dẫn file vector, tên 2 model
-from config import VECTOR_FILE, SEARCH_MODEL_NAME, RELATED_MODEL_NAME
+# từ file: config.py - tên 2 model, thư mục vector
+from config import SEARCH_MODEL_NAME, RELATED_MODEL_NAME, VECTOR_FOLDER
+
+# ====== Hằng số chỉ dùng trong file này ======
+VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
 
 # Vector chỉ dùng lại được nếu tạo bằng đúng 2 model và đúng cách ghép chữ,
 # nên lưu vào file để kiểm tra.
@@ -89,6 +92,25 @@ def find_nearest_events(space_name, vector, top_n):
     for position in order[:top_n]:
         result_list.append([float(similarity_array[position]), id_list[position]])
     return result_list
+
+
+def get_similarity_to_vectors(space_name, vector_list):
+    # Độ giống cosine của TẤT CẢ sự kiện với từng vector trong vector_list (1 lần nhân ma trận).
+    # Trả về (list event_id, ma trận numpy: hàng i = sự kiện id_list[i], cột j = vector_list[j]).
+    # Kho rỗng thì ([], None)
+    with store_lock:
+        if len(store[space_name]) == 0:
+            return [], None
+        if matrix_cache[space_name] is None:
+            id_list = list(store[space_name].keys())
+            row_list = [store[space_name][event_id] for event_id in id_list]
+            matrix_cache[space_name] = [id_list, numpy.array(row_list, dtype=numpy.float32)]
+        id_list = matrix_cache[space_name][0]
+        matrix = matrix_cache[space_name][1]
+
+    # hàm thư viện numpy: ghép các vector gốc thành ma trận (mỗi cột 1 gốc) rồi nhân ma trận
+    seed_matrix = numpy.array(vector_list, dtype=numpy.float32).T
+    return id_list, matrix @ seed_matrix
 
 
 def count_vectors():

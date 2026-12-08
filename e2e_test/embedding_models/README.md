@@ -4,7 +4,7 @@
 
 Dịch vụ AI dùng **vector của sự kiện** (embedding) cho 2 việc:
 - **Tìm kiếm bằng chữ** (`/search`): so câu người dùng gõ với nội dung sự kiện, lai thêm tìm theo từ khóa, gộp bằng RRF.
-- **Gợi ý sự kiện liên quan** (`/recommend/related`, `/recommend/similar`): so sự kiện với sự kiện.
+- **Gợi ý sự kiện liên quan** (`/recommend/feed`, `/recommend/similar`): so sự kiện với sự kiện.
 
 Bài test trả lời 3 câu hỏi bằng số liệu, thay vì cảm tính:
 1. Vector có tìm tốt hơn tìm theo từ khóa không, và lai hai cách có tốt hơn không?
@@ -36,7 +36,7 @@ Dữ liệu là **62 sự kiện seed** của backend, đọc thẳng từ DB `e
 ### 2.3. Đo gợi ý liên quan theo người dùng: `test_related_personas.py`
 
 - **7 người dùng giả lập** với sở thích khác nhau (fan EDM, dân chạy bộ, dân công nghệ AI, tín đồ ẩm thực, yêu nghệ thuật, thích nhạc nhẹ, khởi nghiệp). Mỗi người xem, đặt hoặc mua vài sự kiện.
-- Chạy **đúng luồng thật** của dự án: log hành vi → công thức điểm yêu thích (cả luật chống F5, nhớ sự kiện đã mua) → chọn sự kiện gốc → embedding → hàm `get_related_events` của API.
+- Chạy **đúng luồng thật** của dự án: log hành vi → công thức điểm yêu thích (cả luật chống F5, nhớ sự kiện đã mua) → chọn sự kiện gốc → embedding → hàm `get_feed_page` của API `/recommend/feed` (chấm 6 sự kiện "giống" ở part 0).
 - Đếm trong 6 gợi ý có bao nhiêu sự kiện đúng chủ đề người đó quan tâm.
 - Tính cả **mức tối đa làm được**: số sự kiện đúng chủ đề còn mở bán (ví dụ ẩm thực chỉ còn 3 sự kiện mở bán thì tối đa là 3/6), để không chấm oan hàm gợi ý.
 

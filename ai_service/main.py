@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 import threading
 
 # từ file: config.py - hàm make_folders (tạo thư mục), bật/tắt embedding
-from config import make_folders, EMBEDDING_ENABLED
+from config import make_folders, EMBEDDING_ENABLED, SEARCH_USE_GEMINI
 
 # từ file: workers/log_queue.py - stop_event (cờ dừng), writer_loop (việc của thread ghi file)
 from workers.log_queue import stop_event, writer_loop
@@ -33,6 +33,22 @@ from routers import recommend_router
 
 # từ file: routers/chat_router.py - API chatbot cho nhà tổ chức
 from routers import chat_router
+
+# từ file: routers/assistant_router.py - trợ lý hỏi đáp cho khách hàng, nhân viên, admin
+from routers import assistant_router
+
+# từ file: services/recommend_service.py - tìm kiếm bằng chữ (dùng để chạy thử lúc bật app)
+from services.recommend_service import get_events_by_text
+
+
+def warm_up_search():
+    # Tìm thử 1 câu lúc bật app: tạo sẵn kết nối Gemini, vector sự kiện còn thiếu, bể kết nối DB.
+    # Không có bước này thì người đầu tiên gõ tìm kiếm phải đợi khoảng 5 giây
+    try:
+        get_events_by_text("sự kiện", 1)
+        print("Tìm kiếm (Gemini embedding) đã sẵn sàng")
+    except Exception as error:
+        print(f"Chạy thử tìm kiếm lỗi: {error}")
 
 
 @asynccontextmanager
@@ -56,6 +72,9 @@ async def lifespan(app):
         )
         vector_thread.start()
 
+    if SEARCH_USE_GEMINI == True:
+        threading.Thread(target=warm_up_search, daemon=True).start()
+
     yield
 
     vector_stop_event.set()
@@ -70,3 +89,4 @@ app = FastAPI(title="EventHub AI - Recommendation", lifespan=lifespan)
 # hàm thư viện fastapi: gắn các nhóm API vào app
 app.include_router(recommend_router.router)
 app.include_router(chat_router.router)
+app.include_router(assistant_router.router)

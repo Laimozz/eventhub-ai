@@ -27,11 +27,14 @@ class ActionLog(TypedDict):
     time: float  # lúc server nhận log (số giây tính từ 1970, lấy bằng time.time())
 
 
-class ShowLog(TypedDict):
-    # API gợi ý vừa cho user xem 1 danh sách sự kiện (mở 1 "phiên gợi ý").
-    # Sau SESSION_CLOSE_MINUTES phút, sự kiện nào trong danh sách không được bấm sẽ bị trừ điểm
+class ShowLog(TypedDict, total=False):
+    # API gợi ý / tìm kiếm vừa cho user xem 1 trang sự kiện (mở "phiên", hoặc thêm trang vào phiên).
+    # Sau SESSION_CLOSE_MINUTES phút, phiên gợi ý có card được bấm thì card bị lướt qua bị trừ điểm.
+    # Log cũ không có "kind", "page": coi là phiên gợi ý, trang 0
     user_id: int
     action: str  # luôn là "SHOW"
     session_id: str  # mã phiên, trả cho frontend để gửi kèm khi user bấm vào card
     shown_event_ids: list[int]  # các sự kiện đã cho xem, theo đúng thứ tự card trên màn hình
+    page: int  # part thứ mấy của phiên (0 = lần hiện đầu, bấm "Xem thêm" thì tăng 1)
+    kind: str  # FEED (mục "Gợi ý cho bạn") / RECOMMEND (mục gợi ý khác) / SEARCH (tìm kiếm)
     time: float

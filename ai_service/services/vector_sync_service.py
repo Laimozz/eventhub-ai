@@ -11,13 +11,8 @@
 # thư viện chuẩn Python: time - đo thời gian
 import time
 
-# từ file: config.py - chu kỳ đọc hộp thư, số thư tối đa mỗi lần, tên 2 model
-from config import (
-    EVENT_SYNC_SECONDS,
-    EVENT_SYNC_MAX_PER_ROUND,
-    SEARCH_MODEL_NAME,
-    RELATED_MODEL_NAME,
-)
+# từ file: config.py - tên 2 model
+from config import SEARCH_MODEL_NAME, RELATED_MODEL_NAME
 
 # từ file: repositories/event_repository.py - lấy nội dung sự kiện,
 # lấy thư chưa đọc, đánh dấu đã đọc, đếm thư chưa đọc
@@ -40,6 +35,13 @@ from ai.vector_store import (
     load_store,
     save_store,
 )
+
+# ====== Hằng số chỉ dùng trong file này ======
+# Cứ bấy nhiêu giây đọc "hộp thư" event_ai_sync_logs 1 lần
+# (admin/nhà tổ chức thêm hoặc sửa sự kiện thì có thư mới)
+EVENT_SYNC_SECONDS = 5
+# mỗi lần đọc tối đa bấy nhiêu thư chưa đọc (sự kiện cần tạo lại vector)
+EVENT_SYNC_MAX_PER_ROUND = 200
 
 
 def update_event_vector(event_row):

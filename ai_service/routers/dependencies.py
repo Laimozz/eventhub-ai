@@ -26,15 +26,18 @@ import jwt
 # Request: request gốc (đọc cookie và header trực tiếp)
 from fastapi import Header, HTTPException, Request
 
-# từ file: config.py - khóa bí mật, issuer, audience, tên cookie, key nội bộ
-from config import (
-    JWT_SECRET,
-    JWT_ISSUER,
-    JWT_AUDIENCE,
-    ACCESS_TOKEN_COOKIE_NAME,
-    INTERNAL_API_KEY,
-    JWT_CACHE_SIZE,
-)
+# từ file: config.py - khóa bí mật JWT, key nội bộ
+from config import JWT_SECRET, INTERNAL_API_KEY
+
+# ====== Hằng số chỉ dùng trong file này ======
+JWT_ISSUER = "eventhub"  # giống ISSUER trong JwtService.java
+JWT_AUDIENCE = "eventhub-api"  # giống AUDIENCE trong JwtService.java
+# Backend đặt access token trong cookie httpOnly tên này (AuthCookies.java, path "/api").
+# Trình duyệt chỉ gửi cookie khi gọi đường dẫn bắt đầu bằng /api,
+# nên frontend phải proxy AI service vào /api/ai-service/... (xem README)
+ACCESS_TOKEN_COOKIE_NAME = "access_token"
+# Nhớ kết quả kiểm tra của bấy nhiêu token gần nhất (mỗi token chỉ tính chữ ký 1 lần)
+JWT_CACHE_SIZE = 10000
 
 # Khóa bí mật dạng byte (giải mã 1 lần lúc khởi động). Chưa đặt JWT_SECRET thì mọi JWT bị từ chối
 jwt_key = b""
@@ -119,6 +122,14 @@ async def get_current_user(request: Request):
     if user_id <= 0:
         raise HTTPException(status_code=401, detail="Chưa đăng nhập hoặc phiên đã hết hạn")
     return user_id
+
+
+async def get_current_user_and_role(request: Request):
+    # Bắt buộc đăng nhập. Trả về (user_id, role) lấy từ JWT
+    user_id, role = get_user_from_token(read_token(request))
+    if user_id <= 0:
+        raise HTTPException(status_code=401, detail="Chưa đăng nhập hoặc phiên đã hết hạn")
+    return (user_id, role)
 
 
 async def get_optional_user(request: Request):

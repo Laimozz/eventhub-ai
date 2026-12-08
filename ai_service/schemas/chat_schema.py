@@ -34,7 +34,7 @@ class ChatResponse(BaseModel):
     message: str  # câu nói với nhà tổ chức (tiếng Việt)
     sql: str  # câu SQL AI đã viết (frontend hiện trong nút "Xem SQL")
     rows: list[dict[str, Any]]  # bảng kết quả, mỗi dòng là {tên cột: giá trị}
-    # Cách hiện kết quả (services/chat_service.py, make_display):
+    # Cách hiện kết quả (services/chat_service.py, answer_question bước 6):
     # cards  : mỗi dòng 1 card, ảnh ở image_column, tên in đậm ở title_column
     # number : 1 con số lớn · table : bảng · none : không có kết quả SQL
     view: str = "table"

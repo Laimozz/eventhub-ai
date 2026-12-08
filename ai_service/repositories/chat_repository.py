@@ -154,7 +154,7 @@ def get_messages_before(conversation_id, before_id, limit):
 
 def read_saved_message(row):
     # Câu trả lời của AI được lưu dạng JSON {"message", "type", "sql", "rows", "view", ...}
-    # (services/chat_service.py, make_assistant_content): tách ra
+    # (services/chat_service.py, answer_question bước 8): tách ra
     #   content = câu chữ, answer = phần còn lại để frontend vẽ lại card / bảng như lúc hỏi.
     # Tin nhắn cũ chỉ có chữ thì giữ nguyên, answer = None.
     # Tin nhắn lưu trước khi có view / follow_up... thì dùng giá trị mặc định (dict.get)

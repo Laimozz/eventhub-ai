@@ -52,8 +52,6 @@ from services.score_service import (
     reduce_score_by_time,
     get_view_score,
     get_session_score_changes,
-    get_session_kind,
-    get_card_page_list,
 )
 
 # ====== Hằng số chỉ dùng trong file này ======
@@ -97,12 +95,16 @@ def take_snapshot(user_data: UserScoreData, at_time: float) -> tuple[dict, dict]
     session_by_id = {}
     for session_id in user_data["sessions"]:
         session_data = user_data["sessions"][session_id]
+        # Trang của từng card. Phiên cũ chưa có "pages" thì coi như 1 trang
+        page_list = list(session_data.get("pages", []))
+        if len(page_list) != len(session_data["shown"]):
+            page_list = [0] * len(session_data["shown"])
         # list(...): chép ra list mới, log sau có thêm card vào clicked cũng không đổi bản chụp này
         session_by_id[session_id] = {
             "shown": list(session_data["shown"]),
             "clicked": list(session_data["clicked"]),
-            "pages": list(get_card_page_list(session_data)),
-            "kind": get_session_kind(session_data),
+            "pages": page_list,
+            "kind": session_data.get("kind", "RECOMMEND"),
             "bonus": list(session_data.get("bonus", [])),
             "close_at": session_data.get("close_at"),
         }
@@ -118,7 +120,7 @@ def describe_view(user_data: UserScoreData, log_data: ActionLog) -> str:
     if view_seconds < MISCLICK_SECONDS:
         text = text + f" (dưới {MISCLICK_SECONDS}s, coi như bấm nhầm)"
 
-    # Còn trong cửa sổ chống F5 không (cùng điều kiện với get_view_score_to_add)
+    # Còn trong cửa sổ chống F5 không (cùng điều kiện với bước 3a của update_user_with_logs)
     score_item = user_data["scores"].get(str(log_data["event_id"]))
     in_window = False
     if score_item is not None and "view_window_start" in score_item:

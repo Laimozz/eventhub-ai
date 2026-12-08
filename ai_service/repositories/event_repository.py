@@ -10,6 +10,9 @@ import unicodedata
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung, giờ UTC
 from repositories.base_db import run_query, run_update, NOW_UTC
 
+# từ file: schemas/recommend_schema.py - 1 sự kiện để hiển thị trên card
+from schemas.recommend_schema import EventItem
+
 # ====== Hằng số chỉ dùng trong file này ======
 # Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
 ACTIVE_EVENT_STATUS_LIST = ["APPROVED", "ONGOING"]
@@ -42,7 +45,7 @@ def remove_accents(text):
 
 def get_not_ended_events_by_ids(event_id_list):
     # Lấy thông tin để hiển thị của các sự kiện CHƯA KẾT THÚC,
-    # giữ đúng thứ tự trong event_id_list
+    # giữ đúng thứ tự trong event_id_list. Trả về list EventItem
     if len(event_id_list) == 0:
         return []
 
@@ -87,15 +90,14 @@ def get_not_ended_events_by_ids(event_id_list):
       AND e.end_time > {NOW_UTC}
     """
     params = {"event_id_list": event_id_list, "status_list": ACTIVE_EVENT_STATUS_LIST}
-    row_list = run_query(sql, params)
 
-    # --- Bước 1: đưa kết quả vào dict để tìm theo id ---
+    # --- Bước 1: mỗi dòng đóng gói thành 1 EventItem, đưa vào dict để tìm theo id ---
     event_by_id = {}
-    for row in row_list:
+    for row in run_query(sql, params):
         event_data = dict(row)
         # Giá kiểu Decimal không trả JSON được, đổi sang float
         event_data["startingPrice"] = float(event_data["startingPrice"])
-        event_by_id[event_data["id"]] = event_data
+        event_by_id[event_data["id"]] = EventItem(**event_data)
 
     # --- Bước 2: xếp lại theo đúng thứ tự ban đầu
     # (sự kiện đã kết thúc không có trong dict nên tự bị bỏ) ---
@@ -115,7 +117,7 @@ EVENT_TEXT_SQL = """
         v.city,
         v.address,
         COALESCE(u.full_name, u.email) AS organizer_name,
-        STRING_AGG(eg.name || COALESCE(' (' || eg.role || ')', ''), ', ') AS guests
+        STRING_AGG(eg.name || COALESCE(' (' || eg.role || ')', ''), ', ' ORDER BY eg.id) AS guests
     FROM events e
     JOIN categories c ON c.id = e.categories_id
     JOIN venues v ON v.id = e.venues_id
@@ -124,13 +126,19 @@ EVENT_TEXT_SQL = """
 """
 
 
-def get_all_event_texts():
-    # Lấy nội dung của TẤT CẢ sự kiện để đổi thành vector (dùng khi tạo lại toàn bộ vector)
+def get_all_event_texts(only_not_ended=False):
+    # Lấy nội dung của tất cả sự kiện để đổi thành vector
+    #   only_not_ended = False: mọi sự kiện (tạo lại toàn bộ vector)
+    #   only_not_ended = True : chỉ sự kiện chưa kết thúc (ô tìm kiếm xếp hạng bằng Gemini)
+    not_ended_condition = ""
+    if only_not_ended == True:
+        not_ended_condition = f" WHERE e.status = ANY(%(status_list)s) AND e.end_time > {NOW_UTC}"
     sql = (
         EVENT_TEXT_SQL
+        + not_ended_condition
         + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
     )
-    return run_query(sql, {})
+    return run_query(sql, {"status_list": ACTIVE_EVENT_STATUS_LIST})
 
 
 def get_event_text(event_id):

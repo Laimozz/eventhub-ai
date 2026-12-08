@@ -78,7 +78,9 @@ def find_related_events(question, history_list):
         event_list = get_not_ended_events_by_ids(repo.get_upcoming_events(ASSISTANT_EVENT_COUNT))
 
     compact_list = []
-    for event_data in event_list:
+    for event_item in event_list:
+        # EventItem (pydantic) -> dict để lấy giá trị theo tên trường
+        event_data = event_item.model_dump()
         compact_list.append(
             {
                 "id": event_data["id"],

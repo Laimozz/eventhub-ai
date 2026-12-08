@@ -10,7 +10,7 @@
 #   - "related" : vector của model gợi ý liên quan (RELATED_MODEL_NAME), so sự kiện với sự kiện
 #
 # Các hàm: set_event_vector, remove_event_vector,
-# get_event_vector, find_nearest_events, count_vectors,
+# get_event_vector, find_nearest_events, get_similarity_to_events, count_vectors,
 #          load_store, save_store
 
 # thư viện: numpy - ma trận vector, nhân ma trận
@@ -94,13 +94,22 @@ def find_nearest_events(space_name, vector, top_n):
     return result_list
 
 
-def get_similarity_to_vectors(space_name, vector_list):
-    # Độ giống cosine của TẤT CẢ sự kiện với từng vector trong vector_list (1 lần nhân ma trận).
-    # Trả về (list event_id, ma trận numpy: hàng i = sự kiện id_list[i], cột j = vector_list[j]).
-    # Kho rỗng thì ([], None)
+def get_similarity_to_events(space_name, seed_event_id_list, weight_list):
+    # Điểm giống của TẤT CẢ sự kiện với 1 nhóm sự kiện gốc (mục "Gợi ý cho bạn"):
+    #   điểm(X) = trung bình có trọng số (weight_list) của cosine(X, từng sự kiện gốc)
+    # Tính bằng 1 lần nhân ma trận (mọi sự kiện x các gốc).
+    # Sự kiện gốc chưa có vector (vừa tạo) thì bỏ qua.
+    # Trả về [[điểm, event_id], ...] giống nhất trước (có cả các sự kiện gốc), không có gốc nào thì []
     with store_lock:
-        if len(store[space_name]) == 0:
-            return [], None
+        seed_vector_list = []
+        seed_weight_list = []
+        for index in range(len(seed_event_id_list)):
+            seed_vector = store[space_name].get(seed_event_id_list[index])
+            if seed_vector is not None:
+                seed_vector_list.append(seed_vector)
+                seed_weight_list.append(weight_list[index])
+        if len(seed_vector_list) == 0 or len(store[space_name]) == 0:
+            return []
         if matrix_cache[space_name] is None:
             id_list = list(store[space_name].keys())
             row_list = [store[space_name][event_id] for event_id in id_list]
@@ -109,8 +118,14 @@ def get_similarity_to_vectors(space_name, vector_list):
         matrix = matrix_cache[space_name][1]
 
     # hàm thư viện numpy: ghép các vector gốc thành ma trận (mỗi cột 1 gốc) rồi nhân ma trận
-    seed_matrix = numpy.array(vector_list, dtype=numpy.float32).T
-    return id_list, matrix @ seed_matrix
+    # -> hàng i, cột j = cosine(sự kiện id_list[i], gốc j)
+    similarity_matrix = matrix @ numpy.array(seed_vector_list, dtype=numpy.float32).T
+    weight_array = numpy.array(seed_weight_list, dtype=numpy.float32)
+    score_array = similarity_matrix @ weight_array / weight_array.sum()
+    result_list = []
+    for position in numpy.argsort(-score_array):
+        result_list.append([float(score_array[position]), id_list[position]])
+    return result_list
 
 
 def count_vectors():

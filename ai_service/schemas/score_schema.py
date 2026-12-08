@@ -3,7 +3,7 @@
 # Công thức điểm: services/score_service.py và docs/CONG_THUC_DIEM_YEU_THICH.md
 #
 # Điểm được lưu trong PostgreSQL (repositories/score_repository.py), ứng với class như sau:
-#   UserScoreData.scores       -> bảng user_event_scores (mỗi ScoreItem là 1 dòng)
+#   UserScoreData.scores       -> bảng user_event_scores (mỗi UserEventScore là 1 dòng)
 #   UserScoreData.last_batch_name, UserScoreData.sessions
 #                              -> bảng user_score_states (mỗi user 1 dòng)
 #
@@ -28,7 +28,7 @@
 from typing import TypedDict
 
 
-class ScoreItem(TypedDict, total=False):
+class UserEventScore(TypedDict, total=False):
     # Điểm của user với 1 sự kiện (1 dòng trong bảng user_event_scores).
     # total=False: không phải sự kiện nào cũng có đủ các trường (chưa mua thì không có bought_time)
     value: float  # điểm tại thời điểm "time" (điểm bây giờ = value giảm dần theo số ngày đã qua)
@@ -37,14 +37,6 @@ class ScoreItem(TypedDict, total=False):
     bought_time: float  # lúc mua (để biết "mới mua trong BUY_MEMORY_DAYS ngày")
     view_window_start: float  # chống F5: lần xem đầu tiên trong khoảng VIEW_REPEAT_MINUTES phút
     view_window_best: float  # chống F5: điểm cao nhất của 1 lần xem trong khoảng đó
-
-
-class ViewScoreResult(TypedDict):
-    # Kết quả chống F5 cho 1 lần xem (hàm get_view_score_to_add trong services/score_service.py).
-    # Không lưu vào DB, chỉ dùng để truyền kết quả giữa 2 hàm
-    score_to_add: float  # số điểm cần cộng lần này (0 nếu xem không lâu hơn lần tốt nhất)
-    window_start: float  # giá trị mới cho ScoreItem.view_window_start
-    window_best: float  # giá trị mới cho ScoreItem.view_window_best
 
 
 class SessionData(TypedDict, total=False):
@@ -64,5 +56,5 @@ class UserScoreData(TypedDict):
     user_id: int
     # file lô cuối cùng đã tính (worker chạy lại file lô cũ thì bỏ qua, không cộng điểm 2 lần)
     last_batch_name: str
-    scores: dict[str, ScoreItem]  # khóa là event_id dạng chuỗi
+    scores: dict[str, UserEventScore]  # khóa là event_id dạng chuỗi
     sessions: dict[str, SessionData]  # khóa là session_id

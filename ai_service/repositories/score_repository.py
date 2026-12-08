@@ -20,7 +20,7 @@ from repositories.base_db import run_query, run_update
 from config import DB_CONFIG
 
 # từ file: schemas/score_schema.py - cấu trúc điểm của user
-from schemas.score_schema import UserScoreData, ScoreItem
+from schemas.score_schema import UserScoreData, UserEventScore
 
 # ====== Hằng số chỉ dùng trong file này ======
 SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dòng
@@ -55,20 +55,6 @@ def create_score_tables() -> None:
     run_update(CREATE_SCORE_TABLE_SQL, None)
 
 
-def make_score_item(row: dict) -> ScoreItem:
-    # Đổi 1 dòng của bảng user_event_scores thành ScoreItem.
-    # Cột nào NULL thì không đưa vào ScoreItem (giống lúc chưa có trường đó)
-    # Nhận: 1 dòng kết quả SELECT (dict)
-    # Trả về: ScoreItem
-    score_item = ScoreItem(value=row["score_value"], time=row["score_time"], bought=row["bought"])
-    if row["bought_time"] is not None:
-        score_item["bought_time"] = row["bought_time"]
-    if row["view_window_start"] is not None:
-        score_item["view_window_start"] = row["view_window_start"]
-        score_item["view_window_best"] = row["view_window_best"]
-    return score_item
-
-
 def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreData]:
     # Đọc điểm của nhiều user cùng lúc (2 câu SELECT cho cả danh sách, không đọc từng user)
     # Nhận: danh sách user_id
@@ -81,73 +67,72 @@ def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreDat
             user_id=user_id, last_batch_name="", scores={}, sessions={}
         )
 
-    # --- Bước 2: đọc lô cuối đã tính và các phiên gợi ý đang mở ---
+    # --- Bước 2: đọc lô cuối đã tính và các phiên gợi ý đang mở (bảng user_score_states) ---
     state_sql = """
         SELECT user_id, last_batch_name, sessions
         FROM user_score_states
         WHERE user_id = ANY(%s)
     """
-    state_row_list = run_query(state_sql, (user_id_list,))
-    for row in state_row_list:
+    for row in run_query(state_sql, (user_id_list,)):
         user_data = user_data_by_id[row["user_id"]]
         user_data["last_batch_name"] = row["last_batch_name"]
         # Cột JSONB được psycopg2 tự đổi thành dict
         user_data["sessions"] = row["sessions"]
 
-    # --- Bước 3: đọc điểm từng sự kiện ---
+    # --- Bước 3: đọc điểm từng sự kiện (bảng user_event_scores), mỗi dòng đóng gói thành
+    #     1 UserEventScore. Cột nào NULL thì không đưa vào (giống lúc chưa có trường đó) ---
     score_sql = """
         SELECT user_id, event_id, score_value, score_time, bought,
                bought_time, view_window_start, view_window_best
         FROM user_event_scores
         WHERE user_id = ANY(%s)
     """
-    score_row_list = run_query(score_sql, (user_id_list,))
-    for row in score_row_list:
-        user_data = user_data_by_id[row["user_id"]]
-        user_data["scores"][str(row["event_id"])] = make_score_item(row)
+    for row in run_query(score_sql, (user_id_list,)):
+        event_score = UserEventScore(
+            value=row["score_value"], time=row["score_time"], bought=row["bought"]
+        )
+        if row["bought_time"] is not None:
+            event_score["bought_time"] = row["bought_time"]
+        if row["view_window_start"] is not None:
+            event_score["view_window_start"] = row["view_window_start"]
+            event_score["view_window_best"] = row["view_window_best"]
+        user_data_by_id[row["user_id"]]["scores"][str(row["event_id"])] = event_score
 
     return user_data_by_id
 
 
 def make_score_row_dict(user_data: UserScoreData) -> dict[str, tuple]:
     # Đổi điểm của 1 user trên RAM thành các dòng của bảng user_event_scores
+    # (service so 2 lần chụp này để biết dòng nào đã đổi, chỉ ghi dòng đã đổi)
     # Nhận: UserScoreData
     # Trả về: dict event_id (chuỗi) -> 1 dòng (tuple đúng thứ tự cột của bảng)
     user_id = user_data["user_id"]
     row_dict = {}
     for event_key in user_data["scores"]:
-        score_item = user_data["scores"][event_key]
+        event_score = user_data["scores"][event_key]
         # dict.get: trường nào không có thì lấy None (lưu NULL)
         row_dict[event_key] = (
             user_id,
             int(event_key),
-            score_item["value"],
-            score_item["time"],
-            score_item.get("bought", False),
-            score_item.get("bought_time"),
-            score_item.get("view_window_start"),
-            score_item.get("view_window_best"),
+            event_score["value"],
+            event_score["time"],
+            event_score.get("bought", False),
+            event_score.get("bought_time"),
+            event_score.get("view_window_start"),
+            event_score.get("view_window_best"),
         )
     return row_dict
 
 
-def make_state_row(user_data: UserScoreData) -> tuple:
-    # Đổi lô cuối đã tính và các phiên gợi ý của 1 user thành 1 dòng của bảng user_score_states
-    # Nhận: UserScoreData
-    # Trả về: 1 dòng (user_id, last_batch_name, sessions dạng chuỗi JSON)
-    # hàm thư viện json: đổi dict phiên gợi ý thành chuỗi JSON
-    return (user_data["user_id"], user_data["last_batch_name"], json.dumps(user_data["sessions"]))
-
-
 def save_score_changes(
-    changed_row_list: list[tuple], deleted_key_list: list[tuple], state_row_list: list[tuple]
+    changed_row_list: list[tuple], deleted_key_list: list[tuple], user_data_list: list[UserScoreData]
 ) -> None:
     # Ghi các thay đổi điểm trong 1 giao dịch:
     #   thêm / sửa dòng điểm đã đổi -> xóa dòng điểm đã bị dọn -> cập nhật lô cuối đã tính.
     # Lỗi giữa chừng thì không lưu gì cả (DB tự hủy giao dịch), file lô vẫn nằm trong pending,
     # worker tính lại sau, nên không mất log và không cộng điểm 2 lần.
     # Nhận: các dòng điểm mới hoặc đã đổi, các cặp (user_id, event_id) cần xóa,
-    #       các dòng trạng thái của user
+    #       điểm các user vừa đổi (để lưu lô cuối đã tính và các phiên đang mở)
     # Trả về: không trả gì
     upsert_score_sql = """
         INSERT INTO user_event_scores (user_id, event_id, score_value, score_time, bought,
@@ -172,6 +157,14 @@ def save_score_changes(
         ON CONFLICT (user_id) DO UPDATE
         SET last_batch_name = EXCLUDED.last_batch_name, sessions = EXCLUDED.sessions
     """
+
+    # 1 dòng user_score_states cho mỗi user: (user_id, lô cuối đã tính, các phiên dạng chuỗi JSON)
+    state_row_list = []
+    for user_data in user_data_list:
+        # hàm thư viện json: đổi dict phiên gợi ý thành chuỗi JSON
+        state_row_list.append(
+            (user_data["user_id"], user_data["last_batch_name"], json.dumps(user_data["sessions"]))
+        )
 
     # Cần nhiều câu SQL trong cùng 1 giao dịch nên tự mở kết nối, không dùng run_update
     # hàm thư viện psycopg2: mở kết nối tới DB

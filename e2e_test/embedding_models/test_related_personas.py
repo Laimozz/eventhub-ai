@@ -43,8 +43,8 @@ from config import make_folders, RELATED_MODEL_NAME
 from services.vector_sync_service import create_all_event_vectors
 
 # từ file: ai_service/services/score_service.py
-# - áp dụng log vào điểm, xóa điểm quá nhỏ; cả module để thay hàm đọc điểm khi test
-from services.score_service import update_user_with_logs, remove_small_scores
+# - áp dụng log vào điểm, giảm điểm theo ngày; cả module để thay hàm đọc điểm khi test
+from services.score_service import update_user_with_logs, reduce_score_by_time
 import services.score_service as score_service
 
 # từ file: ai_service/schemas/score_schema.py - cấu trúc điểm của user
@@ -71,9 +71,9 @@ def read_test_user_scores(user_id_list):
     return user_data_by_id
 
 
-# API gợi ý đọc điểm qua score_service.read_many_user_scores,
+# API gợi ý đọc điểm qua score_service.read_user_score_data_list (tầng SQL),
 # thay hàm này để không phải ghi điểm giả vào DB thật
-score_service.read_many_user_scores = read_test_user_scores
+score_service.read_user_score_data_list = read_test_user_scores
 
 
 def view(event_id, view_seconds, seconds_ago):
@@ -190,25 +190,30 @@ def main():
             log_data["user_id"] = user_id
         user_data = UserScoreData(user_id=user_id, last_batch_name="", scores={}, sessions={})
         update_user_with_logs(user_data, log_list)
-        remove_small_scores(user_data, NOW_TIME)
+        # Xóa điểm gần bằng 0 như worker làm trước khi lưu (save_many_user_scores)
+        for event_key in list(user_data["scores"]):
+            event_score = user_data["scores"][event_key]
+            score_now = reduce_score_by_time(event_score["value"], event_score["time"], NOW_TIME)
+            if abs(score_now) < score_service.SCORE_REMOVE_BELOW and "bought_time" not in event_score:
+                del user_data["scores"][event_key]
         test_score_by_user[user_id] = user_data
 
         # --- Bước 2: gọi đúng hàm của API /recommend/feed, chấm các sự kiện "giống" ở part 0
         # (6 sự kiện giống các sự kiện user thích nhất) theo chủ đề ---
         feed_list = get_feed_page(user_id, "", 0, NOW_TIME)[2]
-        related_list = [event for event in feed_list if event.get("feedSource") == "similar"][:TOP_K]
+        related_list = [event for event in feed_list if event.feedSource == "similar"][:TOP_K]
         hit = 0
         print()
         print("=== " + persona_name)
         for event_data in related_list:
-            category_name = info_by_id[event_data["id"]]["category_name"]
+            category_name = info_by_id[event_data.id]["category_name"]
             mark = "  "
             if category_name in good_category_list:
                 hit = hit + 1
                 mark = "OK"
-            event_id_text = str(event_data["id"]).rjust(3)
-            score_text = str(event_data["relatedScore"]).ljust(7)
-            short_name = event_data["name"][:50]
+            event_id_text = str(event_data.id).rjust(3)
+            score_text = str(event_data.relatedScore).ljust(7)
+            short_name = event_data.name[:50]
             print(f"  {mark} {event_id_text}  {score_text} [{category_name}] {short_name}")
 
         best = count_best_possible(info_by_id, good_category_list, log_list)

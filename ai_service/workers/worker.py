@@ -38,7 +38,6 @@ from schemas.score_schema import UserScoreData
 from services.score_service import (
     prepare_score_tables,
     read_many_user_scores,
-    make_saved_rows,
     save_many_user_scores,
     update_user_with_logs,
 )
@@ -82,10 +81,7 @@ def update_scores_from_batch(
         if user_id not in user_cache:
             missing_user_id_list.append(user_id)
     if len(missing_user_id_list) > 0:
-        user_data_by_id = read_many_user_scores(missing_user_id_list)
-        for user_id in user_data_by_id:
-            user_cache[user_id] = user_data_by_id[user_id]
-            saved_row_by_user[user_id] = make_saved_rows(user_data_by_id[user_id])
+        user_cache.update(read_many_user_scores(missing_user_id_list, saved_row_by_user))
 
     # --- Bước 3: tính hết log của lô này cho từng user ---
     # Bật LOG_PRINT_ENABLED thì vừa tính vừa ghi lại lời giải thích để in (workers/log_printer.py)

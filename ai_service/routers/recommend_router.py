@@ -95,8 +95,8 @@ def create_session(user_id, event_list, session_id="", page=0, kind="RECOMMEND")
         return session_id
 
     shown_event_id_list = []
-    for event_data in event_list:
-        shown_event_id_list.append(event_data["id"])
+    for event_item in event_list:
+        shown_event_id_list.append(event_item.id)
 
     if session_id == "":
         # hàm thư viện uuid: tạo mã ngẫu nhiên không trùng, lấy dạng chuỗi 32 ký tự
@@ -117,31 +117,6 @@ def create_session(user_id, event_list, session_id="", page=0, kind="RECOMMEND")
     return session_id
 
 
-def make_recommend_response(user_id, event_list):
-    # Gói danh sách sự kiện gợi ý kèm mã phiên gợi ý
-    session_id = create_session(user_id, event_list)
-    return {"user_id": user_id, "session_id": session_id, "event_list": event_list}
-
-
-def queue_one_log(user_id, action, event_id, view_seconds, session_id):
-    # Tạo 1 log (cấu trúc ActionLog trong schemas/log_schema.py), thêm thời gian nhận,
-    # bỏ vào hàng đợi RAM.
-    # Không ghi file hay DB ở đây nên trả lời rất nhanh
-    if view_seconds < 0:
-        view_seconds = 0
-    log_data = ActionLog(
-        user_id=user_id,
-        action=action,
-        event_id=event_id,
-        view_seconds=view_seconds,
-        session_id=session_id,
-        time=time.time(),
-    )
-    if add_log_to_queue(log_data) == False:
-        raise HTTPException(status_code=503, detail="Hàng đợi đầy, thử lại sau")
-    return {"status": "queued"}
-
-
 # Không khai báo response_model ở /log (khuôn trả về vẫn là LogResponse):
 # kiểm tra khuôn trả về tốn thêm khoảng 25 micro giây mỗi request, /log là API được gọi nhiều nhất
 @router.post("/log")
@@ -154,9 +129,19 @@ async def receive_view_log(log_input: ViewLogInput, user_id: int = Depends(get_c
     # nên chạy thẳng trên vòng lặp chính của server, không phải chuyển sang thread pool.
     # Đo trên máy 8 nhân: khoảng 1980 log/giây, so với khoảng 1300 log/giây khi dùng def thường.
     # Tuyệt đối không gọi DB hay đọc/ghi file trong hàm này, vì sẽ làm đứng cả server.
-    return queue_one_log(
-        user_id, "VIEW", log_input.event_id, log_input.view_seconds, log_input.session_id
+    # --- Bước 1: đóng gói 1 log VIEW, kèm thời gian nhận (số giây xem âm thì coi là 0) ---
+    log_data = ActionLog(
+        user_id=user_id,
+        action="VIEW",
+        event_id=log_input.event_id,
+        view_seconds=max(0, log_input.view_seconds),
+        session_id=log_input.session_id,
+        time=time.time(),
     )
+    # --- Bước 2: bỏ vào hàng đợi RAM (thread ghi file và worker xử lý sau) ---
+    if add_log_to_queue(log_data) == False:
+        raise HTTPException(status_code=503, detail="Hàng đợi đầy, thử lại sau")
+    return {"status": "queued"}
 
 
 @router.post(
@@ -169,9 +154,17 @@ async def receive_backend_log(log_input: BackendLogInput):
         raise HTTPException(status_code=400, detail="user_id không hợp lệ")
     if log_input.action not in BACKEND_ACTION_LIST:
         raise HTTPException(status_code=400, detail="action phải là CHECKOUT hoặc BUY")
-    return queue_one_log(
-        log_input.user_id, log_input.action, log_input.event_id, 0, log_input.session_id
+    log_data = ActionLog(
+        user_id=log_input.user_id,
+        action=log_input.action,
+        event_id=log_input.event_id,
+        view_seconds=0,
+        session_id=log_input.session_id,
+        time=time.time(),
     )
+    if add_log_to_queue(log_data) == False:
+        raise HTTPException(status_code=503, detail="Hàng đợi đầy, thử lại sau")
+    return {"status": "queued"}
 
 
 @router.get(
@@ -198,13 +191,9 @@ def suggest_feed(
         user_id, session_id, part_of_sections, time.time()
     )
     create_session(user_id, event_list, session_id, part, "FEED")
-    return {
-        "user_id": user_id,
-        "session_id": session_id,
-        "part": part,
-        "has_more": has_more,
-        "event_list": event_list,
-    }
+    return FeedResponse(
+        user_id=user_id, session_id=session_id, part=part, has_more=has_more, event_list=event_list
+    )
 
 
 @router.get(
@@ -218,7 +207,8 @@ def suggest_similar_events(
     # Sự kiện giống 1 sự kiện (mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
     # Chỉ dựa vào vector
     event_list = get_similar_events(event_id, top_k)
-    return make_recommend_response(user_id, event_list)
+    session_id = create_session(user_id, event_list)
+    return RecommendResponse(user_id=user_id, session_id=session_id, event_list=event_list)
 
 
 @router.get("/search", response_model=SearchResponse, response_model_exclude_none=True)
@@ -227,10 +217,10 @@ def search(q: str, top_k: int = 10, user_id: int = Depends(get_optional_user)):
     # User đã đăng nhập: mở phiên tìm kiếm, bấm vào kết quả sẽ được cộng điểm thưởng
     query_text = q.strip()
     if query_text == "":
-        return {"query": q, "session_id": "", "event_list": []}
+        return SearchResponse(query=q, session_id="", event_list=[])
     event_list = get_events_by_text(query_text, top_k)
     session_id = create_session(user_id, event_list, "", 0, "SEARCH")
-    return {"query": q, "session_id": session_id, "event_list": event_list}
+    return SearchResponse(query=q, session_id=session_id, event_list=event_list)
 
 
 @router.get(

@@ -44,8 +44,6 @@ from config import (
     make_folders,
     SEARCH_MODEL_NAME,
     RELATED_MODEL_NAME,
-    SEARCH_VECTOR_WEIGHT,
-    SEARCH_KEYWORD_WEIGHT,
 )
 
 # từ file: ai_service/repositories/event_repository.py - lấy nội dung tất cả sự kiện (chỉ đọc)
@@ -58,13 +56,24 @@ from services.vector_sync_service import create_all_event_vectors
 # từ file: ai_service/ai/vector_store.py - lấy vector của 1 sự kiện
 from ai.vector_store import get_event_vector
 
-# từ file: ai_service/services/recommend_service.py
-# - xếp hạng theo vector, theo từ khóa, gộp bằng RRF
-from services.recommend_service import (
-    get_event_ids_by_vector,
-    get_event_ids_by_keyword,
-    merge_by_rrf,
-)
+# từ file: ai_service/services/recommend_service.py - gộp 2 bảng xếp hạng bằng RRF
+from services.recommend_service import merge_by_rrf, SEARCH_VECTOR_WEIGHT, SEARCH_KEYWORD_WEIGHT
+
+# từ file: ai_service/ai/... và repositories/... - xếp hạng theo vector, theo từ khóa
+from ai.embedding import convert_text_to_vector
+from ai.vector_store import find_nearest_events
+from repositories.event_repository import search_events_by_keyword
+
+
+def get_event_ids_by_vector(text, limit):
+    # Xếp hạng sự kiện theo độ gần vector giữa câu tìm và nội dung sự kiện (không gian "search")
+    text_vector = convert_text_to_vector(text, SEARCH_MODEL_NAME)
+    return [pair[1] for pair in find_nearest_events("search", text_vector, limit)]
+
+
+def get_event_ids_by_keyword(text, limit, only_not_ended):
+    # Xếp hạng sự kiện theo chữ khớp (full-text search của PostgreSQL)
+    return [row["id"] for row in search_events_by_keyword(text, limit, only_not_ended)]
 
 TOP_N = 10
 

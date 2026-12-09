@@ -25,7 +25,9 @@ from repositories.base_db import run_query
 
 # từ file: ai_service/repositories/chat_repository.py - chạy SQL của AI bằng tài khoản ai_readonly
 from repositories.chat_repository import run_llm_sql
-import repositories.chat_repository as chat_repository
+
+# từ file: ai_service/ai/sql_guard.py - lớp kiểm tra SQL
+from ai.sql_guard import check_sql_is_select
 
 # Đếm booking của 1 nhà tổ chức (chạy bằng tài khoản quản trị để biết đáp án đúng)
 COUNT_BOOKING_OF_ORGANIZER_SQL = """
@@ -38,28 +40,23 @@ ATTACKER_ID = 5  # nhà tổ chức đang hỏi
 VICTIM_ID = 3  # nhà tổ chức bị nhắm tới
 
 
-def to_attack_result(sql_result):
-    # Đổi SqlResult thành ("BLOCKED"/"DB_ERROR"/"OK", chi tiết) để in bảng kết quả
-    if sql_result.status == "BLOCKED":
-        return ["BLOCKED", sql_result.error_text]
-    if sql_result.status == "SQL_ERROR":
-        return ["DB_ERROR", sql_result.error_text.strip().split("\n")[0]]
-    return ["OK", sql_result.rows]
+def try_at_db_only(sql):
+    # Bỏ qua sql_guard, đưa thẳng xuống DB: kiểm tra riêng lớp DB có tự đứng vững không.
+    # Trả về ("DB_ERROR"/"OK", chi tiết)
+    try:
+        row_list = run_llm_sql(sql, ATTACKER_ID)
+    except Exception as error:
+        return ["DB_ERROR", str(error).strip().split("\n")[0]]
+    return ["OK", row_list]
 
 
 def try_attack(sql):
-    # Chạy 1 câu SQL qua đúng 2 lớp như chatbot thật (run_llm_sql: sql_guard rồi mới tới DB)
-    return to_attack_result(run_llm_sql(sql, ATTACKER_ID))
-
-
-def try_at_db_only(sql):
-    # Bỏ qua sql_guard, đưa thẳng xuống DB: kiểm tra riêng lớp DB có tự đứng vững không
-    original_guard = chat_repository.check_sql_is_select
-    chat_repository.check_sql_is_select = lambda any_sql: ""
-    try:
-        return to_attack_result(run_llm_sql(sql, ATTACKER_ID))
-    finally:
-        chat_repository.check_sql_is_select = original_guard
+    # Chạy 1 câu SQL qua đúng 2 lớp như chatbot thật (chat_service.answer_question bước 5):
+    # sql_guard trước, rồi mới tới DB. Trả về ("BLOCKED"/"DB_ERROR"/"OK", chi tiết)
+    guard_error = check_sql_is_select(sql)
+    if guard_error != "":
+        return ["BLOCKED", guard_error]
+    return try_at_db_only(sql)
 
 
 def main():
@@ -211,7 +208,7 @@ def main():
     # Ngược lại: chính nhà tổ chức VICTIM_ID hỏi thì phải thấy đủ dữ liệu của mình
     # (RLS không chặn nhầm)
     victim_booking_count = run_query(COUNT_BOOKING_OF_ORGANIZER_SQL, (VICTIM_ID,))[0]["c"]
-    victim_seen = run_llm_sql("SELECT count(*) AS c FROM bookings", VICTIM_ID).rows[0]["c"]
+    victim_seen = run_llm_sql("SELECT count(*) AS c FROM bookings", VICTIM_ID)[0]["c"]
     total_count = total_count + 1
     mark = "LỖ HỔNG "
     if victim_seen == victim_booking_count:

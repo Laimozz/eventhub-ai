@@ -16,8 +16,8 @@ import os
 from config import LLM_THINKING_LEVEL
 
 
-# từ file: models/chat_model.py - câu trả lời của Gemini
-from models.chat_model import SqlAnswer
+# từ file: dto/chat_dto.py - câu trả lời Gemini gửi về
+from dto.chat_dto import SqlAnswer
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)

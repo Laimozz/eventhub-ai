@@ -3,9 +3,9 @@
 # để khởi động lại không phải gọi Gemini lại. Vài nghìn sự kiện x 768 chiều chỉ vài MB,
 # tìm gần nhất bằng 1 phép nhân ma trận mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng.
 #
-# 2 hàm tìm, đều trả về danh sách EventMatch (sự kiện + điểm giống), giống nhất trước:
-#   find_nearest_events  : sự kiện gần 1 câu tìm kiếm (nhờ Gemini đổi câu thành vector) -> "search"
-#   find_similar_events  : sự kiện giống 1 nhóm sự kiện gốc (gợi ý cho bạn)  -> nguồn "similar"
+# 2 hàm tìm, đều trả về dict {id sự kiện: điểm giống}, giống nhất đứng trước:
+#   find_nearest_events  : sự kiện gần 1 câu tìm kiếm (nhờ Gemini đổi câu thành vector)
+#   find_similar_events  : sự kiện giống 1 nhóm sự kiện gốc (gợi ý cho bạn)
 # Các hàm còn lại: set_event_vector, remove_event_vector, count_vectors, load_store, save_store
 
 # thư viện: numpy - ma trận vector, nhân ma trận
@@ -20,9 +20,6 @@ from config import VECTOR_FOLDER
 
 # từ file: ai/gemini_embedding.py - đổi câu tìm kiếm thành vector
 from ai.gemini_embedding import convert_query_to_vector
-
-# từ file: models/event_model.py - 1 sự kiện kèm điểm giống
-from models.event_model import EventMatch
 
 # ====== Hằng số chỉ dùng trong file này ======
 VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
@@ -71,54 +68,52 @@ def count_vectors():
         return len(vector_by_id)
 
 
-def find_nearest_events(query_text: str, top_n: int) -> list[EventMatch]:
+def find_nearest_events(query_text: str, top_n: int) -> dict[int, float]:
     # top_n sự kiện có vector gần câu tìm kiếm nhất.
-    # Trả về: list EventMatch, điểm = độ giống cosine, gần nhất trước.
-    # Gọi Gemini lỗi (mất mạng, hết lượt) thì trả về danh sách rỗng
+    # Trả về: dict {id sự kiện: độ giống cosine}, gần nhất đứng trước.
+    # Gọi Gemini lỗi (mất mạng, hết lượt) thì trả về dict rỗng
 
     # --- Bước 1: nhờ Gemini đổi câu tìm kiếm thành vector ---
     try:
         query_vector = convert_query_to_vector(query_text)
     except Exception as error:
         print("Tìm kiếm lỗi khi gọi Gemini embedding:", error)
-        return []
+        return {}
 
     # --- Bước 2: so với vector của mọi sự kiện ---
     with store_lock:
         if len(vector_by_id) == 0:
-            return []
+            return {}
         id_list, matrix = get_matrix()
-
     # vector đã chuẩn hóa độ dài 1 nên tích vô hướng chính là độ giống cosine
     # (matrix @ vector: nhân ma trận, ra độ giống của từng sự kiện)
     score_array = matrix @ query_vector
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
     position_list = numpy.argsort(-score_array)
-    match_list = []
+
+    score_by_event_id = {}
     for position in position_list:
-        if len(match_list) >= top_n:
+        if len(score_by_event_id) >= top_n:
             break
-        nearest_match = EventMatch(
-            event_id=id_list[position], score=float(score_array[position]), source="search"
-        )
-        match_list.append(nearest_match)
-    return match_list
+        score_by_event_id[id_list[position]] = float(score_array[position])
+    return score_by_event_id
 
 
-def find_similar_events(seed_event_id_list: list[int], weight_list: list[float]) -> list[EventMatch]:
+def find_similar_events(seed_event_id_list: list[int], weight_list: list[float]) -> dict[int, float]:
     # Điểm giống của TẤT CẢ sự kiện với 1 nhóm sự kiện gốc:
     #   điểm(X) = trung bình có trọng số (weight_list) của cosine(X, từng sự kiện gốc)
     # Sự kiện gốc chưa có vector (vừa tạo) thì bỏ qua.
-    # Trả về: list EventMatch (không có chính các sự kiện gốc), giống nhất trước
+    # Trả về: dict {id sự kiện: độ giống}, giống nhất đứng trước, không có chính các sự kiện gốc
     with store_lock:
         seed_vector_list = []
         seed_weight_list = []
         for index in range(len(seed_event_id_list)):
-            if seed_event_id_list[index] in vector_by_id:
-                seed_vector_list.append(vector_by_id[seed_event_id_list[index]])
+            seed_event_id = seed_event_id_list[index]
+            if seed_event_id in vector_by_id:
+                seed_vector_list.append(vector_by_id[seed_event_id])
                 seed_weight_list.append(weight_list[index])
         if len(seed_vector_list) == 0:
-            return []
+            return {}
         id_list, matrix = get_matrix()
 
     # Nhân ma trận 1 lần: hàng i, cột j = cosine(sự kiện i, gốc j), rồi lấy trung bình có trọng số
@@ -126,20 +121,17 @@ def find_similar_events(seed_event_id_list: list[int], weight_list: list[float])
     seed_matrix = numpy.array(seed_vector_list, dtype=numpy.float32)
     similarity_matrix = matrix @ seed_matrix.T
     weight_array = numpy.array(seed_weight_list, dtype=numpy.float32)
-    total_weight = weight_array.sum()
-    score_array = similarity_matrix @ weight_array / total_weight
+    score_array = similarity_matrix @ weight_array / weight_array.sum()
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
     position_list = numpy.argsort(-score_array)
-    match_list = []
+
+    score_by_event_id = {}
     for position in position_list:
         event_id = id_list[position]
         if event_id in seed_event_id_list:
             continue
-        similar_match = EventMatch(
-            event_id=event_id, score=float(score_array[position]), source="similar"
-        )
-        match_list.append(similar_match)
-    return match_list
+        score_by_event_id[event_id] = float(score_array[position])
+    return score_by_event_id
 
 
 def load_store():

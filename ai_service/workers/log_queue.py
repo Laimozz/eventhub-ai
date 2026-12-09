@@ -16,8 +16,8 @@ import json
 # từ file: config.py - số phần chia, thư mục pending, cỡ lô
 from config import NUMBER_OF_PART, PENDING_FOLDER, BATCH_SIZE
 
-# từ file: models/log_model.py - cấu trúc 1 log (hành động, phiên gợi ý)
-from models.log_model import ActionLog, ShowLog
+# từ file: dto/log_dto.py - cấu trúc 1 log (hành động, phiên gợi ý)
+from dto.log_dto import ActionLog, ShowLog
 
 # ====== Hằng số chỉ dùng trong file này ======
 QUEUE_MAX_SIZE = 10000  # đầy thì API trả lỗi 503, tránh tràn RAM
@@ -43,7 +43,7 @@ stop_event = threading.Event()
 
 def save_batch_to_files(batch_list: list[ActionLog | ShowLog]):
     # Nhận 1 lô log, chia theo user_id thành NUMBER_OF_PART phần, mỗi phần ghi 1 file.
-    # Mỗi dòng trong file là 1 log dạng JSON (cấu trúc ở models/log_model.py)
+    # Mỗi dòng trong file là 1 log dạng JSON (cấu trúc ở dto/log_dto.py)
 
     # --- Bước 1: tạo sẵn các danh sách rỗng, mỗi danh sách là phần việc của 1 thread ---
     part_list = []

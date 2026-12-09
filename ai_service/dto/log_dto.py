@@ -1,13 +1,14 @@
-# Cấu trúc 1 log hành vi user, đi qua cả luồng ghi log:
+# DTO log hành vi user: dữ liệu đi từ API sang worker (qua hàng đợi RAM và file .batch).
+# Luồng đi của 1 log:
 #
-#   routers/recommend_router.py  tạo log (ActionLog, ShowLog)
+#   routers/recommend_router.py, services/recommend_service.py  tạo log (ActionLog, ShowLog)
 #     -> workers/log_queue.py     gom thành lô, ghi file .batch (mỗi dòng 1 log dạng JSON)
 #     -> workers/worker.py        đọc file lô
 #     -> services/score_service.py tính điểm yêu thích từ log
 #
 # Dùng TypedDict (không dùng class Pydantic như schema của API):
 #   - Dữ liệu đã được kiểm tra ở cửa vào API
-#     (ViewLogInput, BackendLogInput trong dto/recommend_dto.py),
+#     (ViewLogInput, BackendLogInput cùng thư mục dto/),
 #     ở đây chỉ cần khai báo rõ log có những trường nào, không cần kiểm tra lại.
 #   - TypedDict vẫn là dict, ghi ra JSON và đọc lại được ngay, không phải đổi qua lại.
 #   - Gần như không tốn thời gian: đo trên máy 8 nhân, tạo 1 log bằng TypedDict mất 0,8 micro giây,

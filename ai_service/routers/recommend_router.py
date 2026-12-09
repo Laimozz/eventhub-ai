@@ -34,8 +34,8 @@ from dto.recommend_dto import (
     VectorStatusResponse,
 )
 
-# từ file: models/log_model.py - cấu trúc 1 log hành động trong hàng đợi
-from models.log_model import ActionLog
+# từ file: dto/log_dto.py - cấu trúc 1 log hành động trong hàng đợi
+from dto.log_dto import ActionLog
 
 # từ file: workers/log_queue.py - hàng đợi log trên RAM
 from workers.log_queue import log_queue, add_log_to_queue

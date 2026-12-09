@@ -29,9 +29,9 @@ from config import (
     make_folders,
 )
 
-# từ file: models/log_model.py, models/score_model.py - cấu trúc 1 log, cấu trúc điểm user
-from models.log_model import ActionLog, ShowLog
-from models.score_model import UserScoreData
+# từ file: dto/log_dto.py, models/score_model.py - cấu trúc 1 log, cấu trúc điểm user
+from dto.log_dto import ActionLog, ShowLog
+from models.score_model import UserScoreState
 
 # từ file: services/score_service.py - đọc / ghi điểm nhiều user,
 # cập nhật điểm từ log
@@ -59,7 +59,7 @@ LOG_PRINT_MAX_PER_BATCH = 30
 def update_scores_from_batch(
     log_list: list[ActionLog | ShowLog],
     file_name: str,
-    user_cache: dict[int, UserScoreData],
+    user_cache: dict[int, UserScoreState],
     saved_row_by_user: dict[int, dict],
     changed_user_set: set[int],
 ) -> None:
@@ -118,7 +118,7 @@ def update_scores_from_batch(
 
 
 def save_user_cache(
-    user_cache: dict[int, UserScoreData],
+    user_cache: dict[int, UserScoreState],
     saved_row_by_user: dict[int, dict],
     changed_user_set: set[int],
     waiting_batch_list: list[str],

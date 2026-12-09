@@ -93,8 +93,8 @@ def evaluate_search(query_list):
             start_time = time.time()
             convert_query_to_vector(query_item["query"])
         ranked_id_list = []
-        for match in find_nearest_events(query_item["query"], 50):
-            ranked_id_list.append(match.event_id)
+        for event_id in find_nearest_events(query_item["query"], 50):
+            ranked_id_list.append(event_id)
         query_time_list.append(time.time() - start_time)
         total["recall5"] += get_recall_at(ranked_id_list, query_item["relevant"], 5)
         total["mrr10"] += get_reciprocal_rank(ranked_id_list, query_item["relevant"], TOP_N)
@@ -112,10 +112,10 @@ def evaluate_related(event_row_list):
         category_by_id[event_row["id"]] = event_row["category_name"]
     total_precision = 0.0
     for event_row in event_row_list:
-        top_list = find_similar_events([event_row["id"]], [1.0])[:5]
+        top_id_list = list(find_similar_events([event_row["id"]], [1.0]))[:5]
         same_count = 0
-        for match in top_list:
-            if category_by_id[match.event_id] == event_row["category_name"]:
+        for event_id in top_id_list:
+            if category_by_id[event_id] == event_row["category_name"]:
                 same_count = same_count + 1
         total_precision = total_precision + same_count / 5
     return total_precision / len(event_row_list)

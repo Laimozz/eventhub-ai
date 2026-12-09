@@ -1,4 +1,5 @@
-# Tầng SQL của gợi ý / tìm kiếm / vector sự kiện. Đọc sự kiện và vé; chỉ GHI 1 việc nhẹ:
+# RecommendationEventRepository: tầng SQL của gợi ý / tìm kiếm / vector sự kiện.
+# Đọc sự kiện và vé; chỉ GHI 1 việc nhẹ:
 # đánh dấu đã tạo vector trong event_ai_sync_logs.
 # Log user KHÔNG bao giờ ghi vào DB (đi qua hàng đợi RAM và file,
 # xem workers/log_queue.py, workers/worker.py).
@@ -6,8 +7,8 @@
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung, giờ UTC
 from repositories.base_db import run_query, run_update, NOW_UTC
 
-# từ file: models/event_model.py - sự kiện để hiển thị trên card, sự kiện kèm điểm
-from models.event_model import EventItem, EventMatch
+# từ file: dto/recommend_dto.py - 1 sự kiện để hiển thị trên card
+from dto.recommend_dto import EventItem
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
@@ -170,13 +171,13 @@ def count_unread_event_changes():
     return row_list[0]["unread_count"]
 
 
-def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) -> list[EventMatch]:
+def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) -> dict[int, float]:
     # Sự kiện CHƯA KẾT THÚC để lấp chỗ trống trong mục "Gợi ý cho bạn" (khách chưa đăng nhập,
     # user chưa có sự kiện yêu thích, hoặc đã hết sự kiện giống):
     #   - sự kiện hot trước: điểm hot = số vé đã bán / số ngày đã mở bán (ít nhất min_days ngày)
     #   - sự kiện chưa bán được vé xếp sau, sắp diễn ra trước
     # Vé đã bán = quantity - remaining_quantity - reserved_quantity (giống cách tính của backend)
-    # Trả về: list EventMatch, nguồn "hot" (có điểm hot) hoặc "upcoming" (chưa bán vé nào)
+    # Trả về: dict {id sự kiện: điểm hot}, hot nhất đứng trước (chưa bán vé nào thì điểm 0)
     sql = f"""
     SELECT e.id, COALESCE(sale.sold_ticket_count / sale.selling_days, 0) AS hot_score
     FROM events e
@@ -203,12 +204,7 @@ def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) 
         "status_list": ACTIVE_EVENT_STATUS_LIST,
         "limit": limit,
     }
-    # Mỗi dòng đóng gói thành 1 EventMatch
-    match_list = []
+    hot_score_by_event_id = {}
     for row in run_query(sql, params):
-        hot_score = float(row["hot_score"])
-        if hot_score > 0:
-            match_list.append(EventMatch(event_id=row["id"], score=hot_score, source="hot"))
-        else:
-            match_list.append(EventMatch(event_id=row["id"], score=None, source="upcoming"))
-    return match_list
+        hot_score_by_event_id[row["id"]] = float(row["hot_score"])
+    return hot_score_by_event_id

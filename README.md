@@ -24,7 +24,7 @@ Chat:      nhà tổ chức -> backend (JWT, role ORGANIZER) -> POST /chat -> Ge
 ## Cấu trúc thư mục (`ai_service/`)
 
 Chia theo 3 tầng, mỗi tầng chỉ gọi tầng ngay dưới nó: **routers (controller) → services (nghiệp vụ) → repositories (SQL)**.
-Lớp thực thể (entity, dữ liệu nghiệp vụ) nằm ở `models/`, khuôn dữ liệu vào/ra của API (DTO) nằm ở `dto/`. Mỗi UC là 1 hàm lớn trong services (`get_feed_page`, `search_events`, `answer_question`), mỗi bước gọi 1 hàm trả về lớp thực thể, cuối cùng đóng gói DTO. Mỗi dòng code tối đa 100 ký tự: cả dự án format cùng 1 kiểu theo `pyproject.toml` (chạy `python -m black .` ở thư mục gốc, cài bằng `pip install black`).
+`models/` chỉ gồm lớp ứng với bảng DB, `dto/` là dữ liệu đi ra / vào (API, Gemini, log). Mỗi UC là 1 hàm lớn trong services (`get_feed_page`, `search_events`, `answer_question`), đọc từ trên xuống là thấy từng bước; kho vector và câu SQL sự kiện hot trả về `{id sự kiện: điểm}`, cuối cùng đóng gói DTO trả về. Mỗi dòng code tối đa 100 ký tự: cả dự án format cùng 1 kiểu theo `pyproject.toml` (chạy `python -m black .` ở thư mục gốc, cài bằng `pip install black`).
 
 ```
 ai_service/
@@ -34,17 +34,16 @@ ai_service/
 ├── routers/                    CONTROLLER: nhận request, kiểm tra đầu vào, gọi services
 │   ├── recommend_router.py         /log, /recommend/*, /search, /vector-status
 │   └── chat_router.py              /chat/* (chỉ backend gọi được, kiểm tra bằng Depends)
-├── models/                     LỚP THỰC THỂ: dữ liệu nghiệp vụ do repository / kho vector / Gemini đóng gói
-│   ├── event_model.py              EventItem, EventMatch, FeedSession
-│   ├── score_model.py              UserEventScore, SessionData, UserScoreData
-│   ├── log_model.py                ActionLog, ShowLog
-│   └── chat_model.py               ChatQuota, ConversationItem, MessageItem, SqlAnswer, SqlResult
-├── dto/                        DTO: khuôn dữ liệu API nhận vào (...Input) và trả ra (...Response)
-│   ├── recommend_dto.py            ViewLogInput, FeedResponse, SearchResponse, RecommendResponse...
-│   ├── chat_dto.py                 ChatInput, ChatResponse, MessagePageResponse...
+├── models/                     MODELS: mỗi lớp = 1 bảng DB mà AI service đọc / ghi
+│   ├── score_model.py              UserEventScore (user_event_scores), UserScoreState (user_score_states)
+│   └── chat_model.py               AiConversation (ai_conversations), AiMessage (ai_messages)
+├── dto/                        DTO: dữ liệu đi ra / vào AI service
+│   ├── recommend_dto.py            EventItem, FeedResponse, SearchResponse, RecommendResponse, ViewLogInput...
+│   ├── chat_dto.py                 ChatInput, ChatResponse, MessageItem, ChatQuota, SqlAnswer (Gemini trả về)
+│   ├── log_dto.py                  ActionLog, ShowLog (log gửi từ API sang worker)
 │   └── assistant_dto.py            AssistantChatInput
 ├── services/                   NGHIỆP VỤ: ghép các bước
-│   ├── recommend_service.py        3 thành phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm lai (RRF)
+│   ├── recommend_service.py        gợi ý cho bạn, sự kiện giống 1 sự kiện, tìm kiếm bằng vector Gemini
 │   ├── score_service.py            công thức điểm yêu thích, phiên gợi ý
 │   ├── vector_sync_service.py      đọc hộp thư event_ai_sync_logs, tạo lại vector sự kiện vừa sửa
 │   └── chat_service.py             luồng 1 câu hỏi chat: quota -> LLM -> kiểm tra SQL -> chạy SQL -> lưu tin nhắn

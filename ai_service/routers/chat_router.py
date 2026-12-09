@@ -1,6 +1,6 @@
 # Controller của chatbot AI cho nhà tổ chức.
 # Chỉ kiểm tra quyền và đầu vào rồi gọi services/chat_service.py.
-# Khuôn dữ liệu vào/ra (DTO) ở dto/chat_dto.py, lớp thực thể ở models/chat_model.py.
+# Khuôn dữ liệu vào/ra (DTO) ở dto/chat_dto.py.
 #
 # Luồng: frontend -> backend Spring (kiểm tra JWT, phiên đăng nhập,
 # role ORGANIZER) -> AI service. Backend gửi kèm 2 header:
@@ -23,10 +23,8 @@ from dto.chat_dto import (
     ChatResponse,
     MessagePageResponse,
     ConversationListResponse,
+    ChatQuota,
 )
-
-# từ file: models/chat_model.py - hạn mức token (lớp thực thể, trả thẳng cho frontend)
-from models.chat_model import ChatQuota
 
 # từ file: services/chat_service.py - nghiệp vụ chatbot AI cho nhà tổ chức
 from services.chat_service import (

@@ -18,15 +18,15 @@
 #                                               -> save_many_user_scores
 #
 # Cấu trúc dữ liệu:
-#   log đầu vào      : models/log_model.py   (ActionLog, ShowLog)
-#   điểm 1 user      : models/score_model.py (UserScoreData, UserEventScore, SessionData)
+#   log đầu vào      : dto/log_dto.py   (ActionLog, ShowLog)
+#   điểm 1 user      : models/score_model.py (UserScoreState, UserEventScore, SessionData)
 #   đọc / ghi DB     : repositories/score_repository.py
 
-# từ file: models/log_model.py - cấu trúc 1 log (hành động, phiên gợi ý)
-from models.log_model import ActionLog, ShowLog
+# từ file: dto/log_dto.py - cấu trúc 1 log (hành động, phiên gợi ý)
+from dto.log_dto import ActionLog, ShowLog
 
 # từ file: models/score_model.py - cấu trúc điểm của user
-from models.score_model import UserScoreData, UserEventScore, SessionData
+from models.score_model import UserScoreState, UserEventScore, SessionData
 
 # từ file: repositories/score_repository.py - tạo bảng, đọc / ghi điểm của nhiều user
 from repositories.score_repository import (
@@ -130,7 +130,7 @@ def get_session_score_changes(session_data: SessionData) -> dict[int, float]:
     return change_by_id
 
 
-def add_score(user_data: UserScoreData, event_id: int, score: float, now_time: float) -> UserEventScore:
+def add_score(user_data: UserScoreState, event_id: int, score: float, now_time: float) -> UserEventScore:
     # Cộng điểm cho 1 sự kiện của user (score âm thì là trừ điểm):
     # điểm mới = điểm cũ (đã giảm theo ngày tới now_time) + score, lưu lại lúc now_time.
     # Trả về: điểm của sự kiện sau khi cộng (để hàm gọi ghi thêm thông tin phụ)
@@ -158,18 +158,18 @@ def add_score(user_data: UserScoreData, event_id: int, score: float, now_time: f
 
 def read_many_user_scores(
     user_id_list: list[int], saved_row_by_user: dict[int, dict]
-) -> dict[int, UserScoreData]:
+) -> dict[int, UserScoreState]:
     # Đọc điểm của nhiều user cùng lúc (worker dùng khi tính 1 lô log),
     # đồng thời chụp lại các dòng điểm đúng như trong DB vào saved_row_by_user,
     # để lần ghi sau (save_many_user_scores) biết dòng nào đã đổi.
-    # Trả về: dict user_id -> UserScoreData (user chưa có điểm thì dữ liệu rỗng)
+    # Trả về: dict user_id -> UserScoreState (user chưa có điểm thì dữ liệu rỗng)
     user_data_by_id = read_user_score_data_list(user_id_list)
     for user_id in user_data_by_id:
         saved_row_by_user[user_id] = make_score_row_dict(user_data_by_id[user_id])
     return user_data_by_id
 
 
-def update_user_with_logs(user_data: UserScoreData, log_list: list[ActionLog | ShowLog]) -> None:
+def update_user_with_logs(user_data: UserScoreState, log_list: list[ActionLog | ShowLog]) -> None:
     # Tính điểm từ các log mới của 1 user (log đã xếp theo thời gian), sửa thẳng vào user_data:
     # cộng / trừ điểm, mở / đóng phiên gợi ý. Không đọc / ghi DB.
     score_dict = user_data["scores"]
@@ -288,7 +288,7 @@ def update_user_with_logs(user_data: UserScoreData, log_list: list[ActionLog | S
 
 
 def save_many_user_scores(
-    user_data_list: list[UserScoreData], saved_row_by_user: dict[int, dict], now_time: float
+    user_data_list: list[UserScoreState], saved_row_by_user: dict[int, dict], now_time: float
 ) -> int:
     # Dọn điểm quá nhỏ rồi ghi điểm của nhiều user vào DB trong 1 giao dịch.
     # Chỉ ghi dòng điểm đã thay đổi so với lần ghi trước (saved_row_by_user),

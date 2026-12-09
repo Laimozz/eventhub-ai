@@ -1,19 +1,19 @@
-# Cấu trúc điểm yêu thích của 1 user khi nằm trên RAM.
-# Worker tính điểm (workers/worker.py), API gợi ý đọc điểm (services/recommend_service.py).
+# Bảng điểm yêu thích (1 lớp = 1 bảng):
+#   UserEventScore -> bảng user_event_scores (1 dòng = điểm của 1 user với 1 sự kiện)
+#   UserScoreState -> bảng user_score_states (1 dòng = 1 user), kèm luôn các dòng điểm
+#                     của user đó trong "scores" để worker tính 1 lần cho cả user
+#   SessionData    -> 1 phần tử trong cột JSONB user_score_states.sessions
+# Tên trường khác tên cột ở 2 chỗ: value = cột score_value, time = cột score_time.
 # Công thức điểm: services/score_service.py và docs/CONG_THUC_DIEM_YEU_THICH.md
 #
-# Điểm được lưu trong PostgreSQL (repositories/score_repository.py), ứng với class như sau:
-#   UserScoreData.scores       -> bảng user_event_scores (mỗi UserEventScore là 1 dòng)
-#   UserScoreData.last_batch_name, UserScoreData.sessions
-#                              -> bảng user_score_states (mỗi user 1 dòng)
-#
-# Ví dụ điểm của user 5 trên RAM:
+# Ví dụ UserScoreState của user 5:
 #   {
 #     "user_id": 5,
 #     "last_batch_name": "batch_1764393600123456789.batch",
 #     "scores": {
-#       "34": {"value": 4.2, "time": 1764393600.5, "bought": true, "bought_time": 1764393600.5},
-#       "12": {"value": 2.5, "time": 1764390000.1, "bought": false,
+#       "34": {"event_id": 34, "value": 4.2, "time": 1764393600.5, "bought": true,
+#              "bought_time": 1764393600.5},
+#       "12": {"event_id": 12, "value": 2.5, "time": 1764390000.1, "bought": false,
 #              "view_window_start": 1764390000.1, "view_window_best": 2.5}
 #     },
 #     "sessions": {
@@ -22,14 +22,15 @@
 #     }
 #   }
 #
-# Dùng TypedDict (dict có khai báo trường), lý do giống models/log_model.py.
+# Dùng TypedDict (dict có khai báo trường) cho nhanh: worker tính hàng nghìn log mỗi giây,
+# và dict ghi ra JSON / đọc lại được ngay.
 
 # thư viện chuẩn Python: typing - TypedDict khai báo dict có những trường nào, kiểu gì
 from typing import TypedDict
 
 
 class UserEventScore(TypedDict, total=False):
-    # Điểm của user với 1 sự kiện (1 dòng trong bảng user_event_scores).
+    # 1 dòng bảng user_event_scores: điểm của user với 1 sự kiện.
     # total=False: không phải sự kiện nào cũng có đủ các trường (chưa mua thì không có bought_time)
     event_id: int  # sự kiện được chấm điểm
     value: float  # điểm tại thời điểm "time" (điểm bây giờ = value giảm dần theo số ngày đã qua)
@@ -52,8 +53,8 @@ class SessionData(TypedDict, total=False):
     bonus: list[int]  # phiên SEARCH: các sự kiện đã được cộng điểm thưởng tìm kiếm
 
 
-class UserScoreData(TypedDict):
-    # Toàn bộ điểm của 1 user
+class UserScoreState(TypedDict):
+    # 1 dòng bảng user_score_states, kèm các dòng user_event_scores của user đó
     user_id: int
     # file lô cuối cùng đã tính (worker chạy lại file lô cũ thì bỏ qua, không cộng điểm 2 lần)
     last_batch_name: str

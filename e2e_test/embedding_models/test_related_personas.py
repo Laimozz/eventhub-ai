@@ -46,7 +46,7 @@ from services.vector_sync_service import create_all_event_vectors
 from services.score_service import update_user_with_logs, reduce_score_by_time, SCORE_REMOVE_BELOW
 
 # từ file: ai_service/models/score_model.py - cấu trúc điểm của user
-from models.score_model import UserScoreData
+from models.score_model import UserScoreState
 
 # từ file: ai_service/services/recommend_service.py - mục "Gợi ý cho bạn";
 # cả module để thay hàm đọc điểm khi test
@@ -59,7 +59,7 @@ from repositories.base_db import run_query, NOW_UTC
 TOP_K = 6
 NOW_TIME = time.time()
 
-# Điểm của các user giả, nằm trên RAM: user_id -> UserScoreData
+# Điểm của các user giả, nằm trên RAM: user_id -> UserScoreState
 test_score_by_user = {}
 
 
@@ -191,7 +191,7 @@ def main():
         # --- Bước 1: chạy đúng công thức điểm yêu thích, giữ điểm của user giả trên RAM ---
         for log_data in log_list:
             log_data["user_id"] = user_id
-        user_data = UserScoreData(user_id=user_id, last_batch_name="", scores={}, sessions={})
+        user_data = UserScoreState(user_id=user_id, last_batch_name="", scores={}, sessions={})
         update_user_with_logs(user_data, log_list)
         # Xóa điểm gần bằng 0 như worker làm trước khi lưu (save_many_user_scores)
         for event_key in list(user_data["scores"]):

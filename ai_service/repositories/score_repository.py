@@ -22,7 +22,7 @@ from repositories.base_db import run_query, run_update
 from config import DB_CONFIG
 
 # từ file: models/score_model.py - cấu trúc điểm của user
-from models.score_model import UserScoreData, UserEventScore
+from models.score_model import UserScoreState, UserEventScore
 
 # ====== Hằng số chỉ dùng trong file này ======
 SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dòng
@@ -90,15 +90,15 @@ def create_score_tables() -> None:
     run_update(CREATE_SCORE_TABLE_SQL, None)
 
 
-def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreData]:
+def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreState]:
     # Đọc điểm của nhiều user cùng lúc (2 câu SELECT cho cả danh sách, không đọc từng user)
     # Nhận: danh sách user_id
-    # Trả về: dict user_id -> UserScoreData (user chưa có điểm thì trả về dữ liệu rỗng)
+    # Trả về: dict user_id -> UserScoreState (user chưa có điểm thì trả về dữ liệu rỗng)
 
     # --- Bước 1: user nào cũng có sẵn dữ liệu rỗng ---
     user_data_by_id = {}
     for user_id in user_id_list:
-        user_data_by_id[user_id] = UserScoreData(
+        user_data_by_id[user_id] = UserScoreState(
             user_id=user_id, last_batch_name="", scores={}, sessions={}
         )
 
@@ -129,10 +129,10 @@ def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreDat
     return user_data_by_id
 
 
-def make_score_row_dict(user_data: UserScoreData) -> dict[str, tuple]:
+def make_score_row_dict(user_data: UserScoreState) -> dict[str, tuple]:
     # Đổi điểm của 1 user trên RAM thành các dòng của bảng user_event_scores
     # (service so 2 lần chụp này để biết dòng nào đã đổi, chỉ ghi dòng đã đổi)
-    # Nhận: UserScoreData
+    # Nhận: UserScoreState
     # Trả về: dict event_id (chuỗi) -> 1 dòng (tuple đúng thứ tự cột của bảng)
     user_id = user_data["user_id"]
     row_dict = {}
@@ -153,7 +153,7 @@ def make_score_row_dict(user_data: UserScoreData) -> dict[str, tuple]:
 
 
 def save_score_changes(
-    changed_row_list: list[tuple], deleted_key_list: list[tuple], user_data_list: list[UserScoreData]
+    changed_row_list: list[tuple], deleted_key_list: list[tuple], user_data_list: list[UserScoreState]
 ) -> None:
     # Ghi các thay đổi điểm trong 1 giao dịch:
     #   thêm / sửa dòng điểm đã đổi -> xóa dòng điểm đã bị dọn -> cập nhật lô cuối đã tính.

@@ -42,9 +42,9 @@ from config import (
     FEED_CLOSE_GRACE_SECONDS,
 )
 
-# từ file: models/log_model.py, models/score_model.py - cấu trúc 1 log, cấu trúc điểm user
-from models.log_model import ActionLog, ShowLog
-from models.score_model import UserScoreData
+# từ file: dto/log_dto.py, models/score_model.py - cấu trúc 1 log, cấu trúc điểm user
+from dto.log_dto import ActionLog, ShowLog
+from models.score_model import UserScoreState
 
 # từ file: services/score_service.py - tính điểm từ log, giảm điểm theo ngày, điểm 1 lần xem
 from services.score_service import (
@@ -80,7 +80,7 @@ def format_change(before: float, after: float) -> str:
     return f"{before:.2f} -> {after:.2f} ({after - before:+.2f})"
 
 
-def take_snapshot(user_data: UserScoreData, at_time: float) -> tuple[dict, dict]:
+def take_snapshot(user_data: UserScoreState, at_time: float) -> tuple[dict, dict]:
     # Chụp lại điểm và các phiên đang mở của user tại 1 thời điểm (để so trước / sau 1 log)
     # Nhận: điểm của user, thời điểm cần tính điểm
     # Trả về: (dict event_id chuỗi -> điểm tại at_time,
@@ -111,7 +111,7 @@ def take_snapshot(user_data: UserScoreData, at_time: float) -> tuple[dict, dict]
     return score_by_event, session_by_id
 
 
-def describe_view(user_data: UserScoreData, log_data: ActionLog) -> str:
+def describe_view(user_data: UserScoreState, log_data: ActionLog) -> str:
     # Giải thích điểm của 1 lần xem (gọi TRƯỚC khi cộng điểm, để còn đọc được cửa sổ chống F5 cũ)
     # Nhận: điểm của user, log VIEW. Trả về: 1 câu giải thích
     view_seconds = log_data["view_seconds"]
@@ -135,7 +135,7 @@ def describe_view(user_data: UserScoreData, log_data: ActionLog) -> str:
     return text + f", lần tốt nhất trước đó {best_score:.2f} -> chỉ cộng phần chênh (chống F5)"
 
 
-def describe_action(user_data: UserScoreData, log_data: ActionLog | ShowLog) -> str:
+def describe_action(user_data: UserScoreState, log_data: ActionLog | ShowLog) -> str:
     # Câu giải thích chính của 1 log (in ngay sau tên hành động)
     # Nhận: điểm của user (trước khi tính log này), 1 log. Trả về: 1 câu
     action = log_data["action"]
@@ -270,7 +270,7 @@ def describe_click(log_data: ActionLog, before_sessions: dict, after_sessions: d
 
 
 def update_one_log_and_describe(
-    user_data: UserScoreData, log_data: ActionLog | ShowLog
+    user_data: UserScoreState, log_data: ActionLog | ShowLog
 ) -> list[str]:
     # Tính điểm cho 1 log (gọi update_user_with_logs) và trả về các dòng giải thích
     # Nhận: điểm của user, 1 log. Trả về: các dòng cần in (user_data được cập nhật như bình thường)
@@ -315,7 +315,7 @@ def update_one_log_and_describe(
     return line_list
 
 
-def describe_top_events(user_data: UserScoreData, now_time: float) -> str:
+def describe_top_events(user_data: UserScoreState, now_time: float) -> str:
     # Dòng cuối của mỗi user: các sự kiện có điểm cao nhất lúc này
     # Nhận: điểm của user, thời điểm tính. Trả về: 1 dòng
     score_list = []
@@ -337,7 +337,7 @@ def describe_top_events(user_data: UserScoreData, now_time: float) -> str:
 
 
 def update_user_and_describe(
-    user_data: UserScoreData, log_list: list[ActionLog | ShowLog], print_budget: int
+    user_data: UserScoreState, log_list: list[ActionLog | ShowLog], print_budget: int
 ) -> tuple[list[str], int]:
     # Tính điểm các log của 1 user trong 1 file lô, in tối đa print_budget log
     # (log sau đó vẫn tính điểm bình thường, chỉ không in).

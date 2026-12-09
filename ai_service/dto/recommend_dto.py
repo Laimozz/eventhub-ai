@@ -4,9 +4,6 @@
 # thư viện: pydantic - khai báo lớp dữ liệu (BaseModel), tự kiểm tra kiểu khi tạo
 from pydantic import BaseModel
 
-# từ file: models/event_model.py - 1 sự kiện để hiển thị
-from models.event_model import EventItem
-
 
 class ViewLogInput(BaseModel):
     # 1 lần user xem trang chi tiết sự kiện (POST /log, frontend gửi khi user rời trang).
@@ -30,6 +27,34 @@ class LogResponse(BaseModel):
 
 class QueueSizeResponse(BaseModel):
     size: int  # số log đang chờ trong RAM
+
+
+class EventItem(BaseModel):
+    # 1 sự kiện để hiển thị trên card gợi ý / kết quả tìm kiếm (ghép từ bảng events, venues,
+    # categories, ticket_types).
+    # Tên trường viết kiểu camelCase cho giống backend và frontend.
+    id: int
+    name: str
+    description: str | None = None
+    thumbnailImageUrl: str | None = None
+    bannerImageUrl: str | None = None
+    startTime: str  # dạng 2026-12-01T19:30:00 (giờ UTC)
+    endTime: str
+    city: str | None = None
+    address: str | None = None
+    categoryName: str | None = None
+    startingPrice: float  # giá vé rẻ nhất
+    status: str | None = None  # trạng thái sự kiện: APPROVED / ONGOING
+    salesStatus: str | None = None  # ON_SALE / SOLD_OUT / NOT_ON_SALE / SALES_ENDED / UNAVAILABLE
+
+    # Mỗi API chỉ điền 1-2 trường điểm dưới đây, trường không dùng sẽ không xuất hiện
+    feedSource: str | None = None  # /recommend/feed: favorite / similar / hot / upcoming
+    # Điểm theo nguồn của card trong mục "Gợi ý cho bạn" (feedSource)
+    interestScore: float | None = None  # favorite: điểm yêu thích
+    relatedScore: float | None = None  # similar: độ giống các sự kiện gốc
+    hotScore: float | None = None  # hot: vé bán / số ngày mở bán
+    similarity: float | None = None  # /recommend/similar: độ giống (cosine)
+    searchScore: float | None = None  # /search: độ giống (cosine) với câu tìm kiếm
 
 
 class RecommendResponse(BaseModel):

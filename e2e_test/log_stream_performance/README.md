@@ -4,7 +4,7 @@
 
 Code cũ ghi **mỗi hành vi của user** (xem, bấm, đặt vé) thẳng vào PostgreSQL ngay trong request: mở kết nối, `INSERT`, `COMMIT`. Khi nhiều user cùng thao tác, DB phải ghi xuống ổ đĩa liên tục nên request bị xếp hàng rồi timeout.
 
-Cách mới (stream): API chỉ **bỏ log vào hàng đợi RAM rồi trả lời ngay**. Một thread gom log thành lô ghi ra file, còn `workers/worker.py` đọc file lô để tính điểm yêu thích. Log user không ghi vào DB.
+Cách mới (stream): API chỉ **bỏ log vào hàng đợi RAM rồi trả lời ngay**. Một thread gom log thành lô ghi ra file, còn `workers/interaction_score_worker.py` đọc file lô để tính điểm yêu thích. Log user không ghi vào DB.
 
 **Giả thuyết cần kiểm chứng:**
 1. Ghi log thẳng vào DB sẽ bị timeout khi tải tăng.
@@ -13,7 +13,7 @@ Cách mới (stream): API chỉ **bỏ log vào hàng đợi RAM rồi trả l�
 
 Để công bằng, bài test có thêm một biến thể **cách cũ có pool kết nối**, nhằm trả lời câu hỏi "sao không dùng pool cho nhanh?".
 
-| | Cách cũ (`old_db_server.py`) | Cách cũ có pool (`old_db_pool_server.py`) | Cách mới (`ai_service/main.py` + `workers/worker.py`) |
+| | Cách cũ (`old_db_server.py`) | Cách cũ có pool (`old_db_pool_server.py`) | Cách mới (`ai_service/main.py` + `workers/interaction_score_worker.py`) |
 |---|---|---|---|
 | Nhận 1 log | mở kết nối DB mới, `INSERT`, `COMMIT`, đóng kết nối (giống code cũ) | mượn kết nối có sẵn trong pool (20 kết nối), `INSERT`, `COMMIT` | bỏ vào hàng đợi RAM rồi trả lời ngay |
 | Lưu và tính điểm | ngay trong request | ngay trong request | thread ghi file lô, worker tính điểm sau |
@@ -115,7 +115,7 @@ khai báo `Cookie(...)` + `Header(...)` làm tham số tốn thêm khoảng 55 m
 Ở 1500 request/giây, mỗi 100 micro giây thêm vào là thêm 15% CPU của 1 nhân, đủ làm server quá tải.
 
 **Cập nhật 02/12/2026: điểm yêu thích chuyển từ file JSON sang PostgreSQL.** Worker vẫn đọc file lô như cũ,
-nhưng ghi điểm vào bảng `user_event_scores` và `user_score_states` (`ai_service/repositories/score_repository.py`).
+nhưng ghi điểm vào bảng `user_event_scores` và `user_score_states` (`ai_service/repositories/interaction_score_repository.py`).
 API `/log` vẫn không chạm DB, chỉ worker ghi DB, cứ `SCORE_SAVE_SECONDS` giây 1 lần.
 
 | Lần chạy | Cách mới ở 1500 req/s |

@@ -347,7 +347,7 @@ def create_report(setting, mode_list, output_folder):
         "<li>Cách cũ: mỗi log mở kết nối mới, INSERT, COMMIT (giống code cũ). "
         f"Cách cũ có pool: {setting['db_pool_size']} kết nối dùng lại, "
         "vẫn INSERT và COMMIT từng log. Cả hai ghi vào database riêng eventhub_e2e_test. "
-        "Cách mới: ai_service/main.py bỏ log vào hàng đợi RAM, workers/worker.py tính điểm.</li>",
+        "Cách mới: ai_service/main.py bỏ log vào hàng đợi RAM, workers/interaction_score_worker.py tính điểm.</li>",
         '<li>Cột "Máy bắn tải gửi trễ" cho biết bản thân máy bắn tải có bị quá tải không: '
         "số này nhỏ thì kết quả đo là của server.</li>",
         "</ul>",

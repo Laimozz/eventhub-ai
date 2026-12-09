@@ -42,16 +42,16 @@ from config import make_folders
 # - tạo vector cho tất cả sự kiện (không đụng hộp thư trong DB)
 from services.vector_sync_service import create_all_event_vectors
 
-# từ file: ai_service/services/score_service.py - áp dụng log vào điểm, giảm điểm theo ngày
-from services.score_service import update_user_with_logs, reduce_score_by_time, SCORE_REMOVE_BELOW
+# từ file: ai_service/services/interaction_score_service.py - áp dụng log vào điểm, giảm điểm theo ngày
+from services.interaction_score_service import update_user_with_logs, reduce_score_by_time, SCORE_REMOVE_BELOW
 
-# từ file: ai_service/models/score_model.py - cấu trúc điểm của user
-from models.score_model import UserScoreState
+# từ file: ai_service/models/user_score_model.py - cấu trúc điểm của user
+from models.user_score_model import UserScoreState
 
-# từ file: ai_service/services/recommend_service.py - mục "Gợi ý cho bạn";
+# từ file: ai_service/services/recommendation_service.py - mục "Gợi ý cho bạn";
 # cả module để thay hàm đọc điểm khi test
-from services.recommend_service import get_feed_page
-import services.recommend_service as recommend_service
+from services.recommendation_service import get_feed_page
+import services.recommendation_service as recommendation_service
 
 # từ file: ai_service/repositories/base_db.py - đọc thể loại và trạng thái của sự kiện
 from repositories.base_db import run_query, NOW_UTC
@@ -76,7 +76,7 @@ def read_test_user_scores(user_id):
 
 # API gợi ý đọc điểm qua get_user_event_scores (tầng SQL),
 # thay hàm này để không phải ghi điểm giả vào DB thật
-recommend_service.get_user_event_scores = read_test_user_scores
+recommendation_service.get_user_event_scores = read_test_user_scores
 
 
 def view(event_id, view_seconds, seconds_ago):

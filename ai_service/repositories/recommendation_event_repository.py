@@ -2,13 +2,13 @@
 # Đọc sự kiện và vé; chỉ GHI 1 việc nhẹ:
 # đánh dấu đã tạo vector trong event_ai_sync_logs.
 # Log user KHÔNG bao giờ ghi vào DB (đi qua hàng đợi RAM và file,
-# xem workers/log_queue.py, workers/worker.py).
+# xem workers/interaction_log_queue.py, workers/interaction_score_worker.py).
 
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung, giờ UTC
 from repositories.base_db import run_query, run_update, NOW_UTC
 
-# từ file: dto/recommend_dto.py - 1 sự kiện để hiển thị trên card
-from dto.recommend_dto import EventItem
+# từ file: dto/recommendation_dto.py - 1 sự kiện để hiển thị trên card
+from dto.recommendation_dto import EventItem
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
@@ -24,7 +24,7 @@ def get_not_ended_events_by_ids(event_id_list: list[int]) -> list[EventItem]:
     if len(event_id_list) == 0:
         return []
 
-    sql = f"""
+    sql_text: str = f"""
     SELECT
         e.id,
         e.name,
@@ -64,32 +64,37 @@ def get_not_ended_events_by_ids(event_id_list: list[int]) -> list[EventItem]:
       AND e.status = ANY(%(status_list)s)
       AND e.end_time > {NOW_UTC}
     """
-    params = {"event_id_list": event_id_list, "status_list": ACTIVE_EVENT_STATUS_LIST}
+    sql_params: dict[str, object] = {
+        "event_id_list": event_id_list,
+        "status_list": ACTIVE_EVENT_STATUS_LIST,
+    }
 
     # --- Bước 1: mỗi dòng đóng gói thành 1 EventItem, đưa vào dict để tìm theo id ---
-    event_by_id = {}
-    for row in run_query(sql, params):
-        event_item = EventItem(
-            id=row["id"],
-            name=row["name"],
-            description=row["description"],
-            thumbnailImageUrl=row["thumbnailImageUrl"],
-            bannerImageUrl=row["bannerImageUrl"],
-            startTime=row["startTime"],
-            endTime=row["endTime"],
-            city=row["city"],
-            address=row["address"],
-            categoryName=row["categoryName"],
+    event_by_id: dict[int, EventItem] = {}
+    row_data: dict
+    for row_data in run_query(sql_text, sql_params):
+        event_item: EventItem = EventItem(
+            id=row_data["id"],
+            name=row_data["name"],
+            description=row_data["description"],
+            thumbnailImageUrl=row_data["thumbnailImageUrl"],
+            bannerImageUrl=row_data["bannerImageUrl"],
+            startTime=row_data["startTime"],
+            endTime=row_data["endTime"],
+            city=row_data["city"],
+            address=row_data["address"],
+            categoryName=row_data["categoryName"],
             # Giá kiểu Decimal không trả JSON được, đổi sang float
-            startingPrice=float(row["startingPrice"]),
-            status=row["status"],
-            salesStatus=row["salesStatus"],
+            startingPrice=float(row_data["startingPrice"]),
+            status=row_data["status"],
+            salesStatus=row_data["salesStatus"],
         )
         event_by_id[event_item.id] = event_item
 
     # --- Bước 2: xếp lại theo đúng thứ tự ban đầu
     # (sự kiện đã kết thúc không có trong dict nên tự bị bỏ) ---
-    ordered_event_list = []
+    ordered_event_list: list[EventItem] = []
+    event_id: int
     for event_id in event_id_list:
         if event_id in event_by_id:
             ordered_event_list.append(event_by_id[event_id])
@@ -116,19 +121,22 @@ EVENT_TEXT_SQL = """
 
 def get_all_event_texts() -> list[dict]:
     # Lấy nội dung của tất cả sự kiện để đổi thành vector (tạo lại toàn bộ kho vector)
-    sql = EVENT_TEXT_SQL + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
-    return run_query(sql, {})
+    sql_text: str = (
+        EVENT_TEXT_SQL
+        + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
+    )
+    return run_query(sql_text, {})
 
 
 def get_event_text(event_id: int) -> dict | None:
     # Lấy nội dung của 1 sự kiện để đổi thành vector.
     # Sự kiện không còn trong DB (đã bị xóa) thì trả về None
-    sql = (
+    sql_text: str = (
         EVENT_TEXT_SQL
         + " WHERE e.id = %(event_id)s"
         + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email"
     )
-    row_list = run_query(sql, {"event_id": event_id})
+    row_list: list[dict] = run_query(sql_text, {"event_id": event_id})
     if len(row_list) == 0:
         return None
     return row_list[0]
@@ -139,46 +147,56 @@ def get_event_text(event_id: int) -> dict | None:
 # Sửa nhiều lần liên tiếp thì trigger gộp lại thành 1 thư.
 
 
-def get_unread_event_changes(limit: int) -> list[dict]:
+def get_unread_event_changes(row_limit: int) -> list[dict]:
     # Lấy các thư chưa đọc (status = PENDING), thư cũ trước
-    sql = """
+    sql_text: str = """
     SELECT event_id, updated_at
     FROM event_ai_sync_logs
     WHERE status = 'PENDING'
     ORDER BY updated_at
     LIMIT %(limit)s
     """
-    return run_query(sql, {"limit": limit})
+    return run_query(sql_text, {"limit": row_limit})
 
 
-def mark_event_change_read(event_id: int, updated_at: object) -> None:
+def mark_event_change_read(event_id: int, updated_time: object) -> None:
     # Đánh dấu 1 thư là đã đọc (status = PROCESSED).
-    # Chỉ đánh dấu nếu updated_at chưa đổi: nếu sự kiện bị sửa thêm
+    # Chỉ đánh dấu nếu updated_time chưa đổi: nếu sự kiện bị sửa thêm
     # lần nữa trong lúc đang tạo vector thì thư vẫn là chưa đọc,
     # lần sau tạo lại (không bỏ sót lần sửa nào)
-    sql = """
+    sql_text: str = """
     UPDATE event_ai_sync_logs
     SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP
     WHERE event_id = %(event_id)s AND updated_at = %(updated_at)s
     """
-    run_update(sql, {"event_id": event_id, "updated_at": updated_at})
+    run_update(
+        sql_text,
+        {
+            "event_id": event_id,
+            "updated_at": updated_time,
+        },
+    )
 
 
 def count_unread_event_changes() -> int:
     # Đếm số thư chưa đọc (số sự kiện đang chờ tạo lại vector)
-    sql = "SELECT COUNT(*) AS unread_count FROM event_ai_sync_logs WHERE status = 'PENDING'"
-    row_list = run_query(sql, {})
+    sql_text: str = (
+        "SELECT COUNT(*) AS unread_count FROM event_ai_sync_logs WHERE status = 'PENDING'"
+    )
+    row_list: list[dict] = run_query(sql_text, {})
     return row_list[0]["unread_count"]
 
 
-def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) -> dict[int, float]:
+def find_hot_events(
+    skip_event_id_list: list[int], min_days: float, row_limit: int
+) -> dict[int, float]:
     # Sự kiện CHƯA KẾT THÚC để lấp chỗ trống trong mục "Gợi ý cho bạn" (khách chưa đăng nhập,
     # user chưa có sự kiện yêu thích, hoặc đã hết sự kiện giống):
     #   - sự kiện hot trước: điểm hot = số vé đã bán / số ngày đã mở bán (ít nhất min_days ngày)
     #   - sự kiện chưa bán được vé xếp sau, sắp diễn ra trước
     # Vé đã bán = quantity - remaining_quantity - reserved_quantity (giống cách tính của backend)
     # Trả về: dict {id sự kiện: điểm hot}, hot nhất đứng trước (chưa bán vé nào thì điểm 0)
-    sql = f"""
+    sql_text: str = f"""
     SELECT e.id, COALESCE(sale.sold_ticket_count / sale.selling_days, 0) AS hot_score
     FROM events e
     LEFT JOIN (
@@ -198,13 +216,14 @@ def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) 
     ORDER BY hot_score DESC, e.start_time, e.id
     LIMIT %(limit)s
     """
-    params = {
+    sql_params: dict[str, object] = {
         "skip_event_id_list": skip_event_id_list,
         "min_days": min_days,
         "status_list": ACTIVE_EVENT_STATUS_LIST,
-        "limit": limit,
+        "limit": row_limit,
     }
-    hot_score_by_event_id = {}
-    for row in run_query(sql, params):
-        hot_score_by_event_id[row["id"]] = float(row["hot_score"])
+    hot_score_by_event_id: dict[int, float] = {}
+    row_data: dict
+    for row_data in run_query(sql_text, sql_params):
+        hot_score_by_event_id[row_data["id"]] = float(row_data["hot_score"])
     return hot_score_by_event_id

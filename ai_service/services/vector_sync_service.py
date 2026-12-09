@@ -6,15 +6,21 @@
 #   - Lần đầu chạy (chưa có file vector, hoặc vừa đổi model): tạo vector cho TẤT CẢ sự kiện.
 # Vector tạo bằng Gemini embedding (ai/gemini_embedding.py), mỗi lần gửi nhiều sự kiện 1 lúc.
 #
-# Tầng SQL ở repositories/event_repository.py, tầng lưu vector ở ai/vector_store.py,
+# Tầng SQL ở repositories/recommendation_event_repository.py, tầng lưu vector ở ai/event_vector_store.py,
 # file này chỉ ghép các bước lại.
 
 # thư viện chuẩn Python: time - đo thời gian
 import time
 
-# từ file: repositories/event_repository.py - lấy nội dung sự kiện,
+# thư viện chuẩn Python: threading - cờ dừng thread (threading.Event)
+import threading
+
+# thư viện: numpy - kiểu vector (numpy.ndarray)
+import numpy
+
+# từ file: repositories/recommendation_event_repository.py - lấy nội dung sự kiện,
 # lấy thư chưa đọc, đánh dấu đã đọc, đếm thư chưa đọc
-from repositories.event_repository import (
+from repositories.recommendation_event_repository import (
     get_all_event_texts,
     get_event_text,
     get_unread_event_changes,
@@ -25,14 +31,17 @@ from repositories.event_repository import (
 # từ file: ai/gemini_embedding.py - ghép thông tin sự kiện thành chữ, đổi chữ thành vector
 from ai.gemini_embedding import make_event_text, convert_events_to_vectors
 
-# từ file: ai/vector_store.py - thêm/xóa vector, đếm số vector, đọc/ghi file vector
-from ai.vector_store import (
+# từ file: ai/event_vector_store.py - thêm/xóa vector, đếm số vector, đọc/ghi file vector
+from ai.event_vector_store import (
     set_event_vector,
     remove_event_vector,
     count_vectors,
     load_store,
     save_store,
 )
+
+# từ file: dto/recommendation_dto.py - tình trạng kho vector (GET /vector-status)
+from dto.recommendation_dto import VectorStatusResponse
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Cứ bấy nhiêu giây đọc "hộp thư" event_ai_sync_logs 1 lần
@@ -42,21 +51,23 @@ EVENT_SYNC_SECONDS = 5
 EVENT_SYNC_MAX_PER_ROUND = 200
 
 
-def update_event_vectors(event_row_list):
+def update_event_vectors(event_row_list: list[dict]) -> None:
     # Đổi nội dung nhiều sự kiện thành vector (1 lần gọi Gemini cho cả nhóm) và lưu vào kho vector
-    text_list = []
+    text_list: list[str] = []
+    event_row: dict
     for event_row in event_row_list:
-        event_text = make_event_text(event_row)
+        event_text: str = make_event_text(event_row)
         text_list.append(event_text)
-    vector_list = convert_events_to_vectors(text_list)
-    for index in range(len(event_row_list)):
-        set_event_vector(event_row_list[index]["id"], vector_list[index])
+    vector_list: list[numpy.ndarray] = convert_events_to_vectors(text_list)
+    row_position: int
+    for row_position in range(len(event_row_list)):
+        set_event_vector(event_row_list[row_position]["id"], vector_list[row_position])
 
 
-def create_all_event_vectors():
+def create_all_event_vectors() -> None:
     # Tạo vector cho tất cả sự kiện (lần chạy đầu, hoặc vừa đổi model)
-    start_time = time.time()
-    event_row_list = get_all_event_texts()
+    start_time: float = time.time()
+    event_row_list: list[dict] = get_all_event_texts()
     update_event_vectors(event_row_list)
     save_store()
     print(
@@ -68,22 +79,23 @@ def create_all_event_vectors():
     )
 
 
-def read_unread_event_changes():
+def read_unread_event_changes() -> int:
     # Đọc hộp thư: tạo lại vector cho các sự kiện vừa thêm/sửa,
     # rồi đánh dấu thư đã đọc. Trả về số thư đã đọc
 
     # --- Bước 1: lấy các thư chưa đọc ---
-    change_list = get_unread_event_changes(EVENT_SYNC_MAX_PER_ROUND)
+    change_list: list[dict] = get_unread_event_changes(EVENT_SYNC_MAX_PER_ROUND)
     if len(change_list) == 0:
         return 0
 
     # --- Bước 2: tạo lại vector cho sự kiện trong từng thư
     # (sự kiện đã bị xóa khỏi DB thì xóa vector) ---
-    changed_row_list = []
-    for change in change_list:
-        event_row = get_event_text(change["event_id"])
+    changed_row_list: list[dict] = []
+    change_row: dict
+    for change_row in change_list:
+        event_row: dict | None = get_event_text(change_row["event_id"])
         if event_row is None:
-            remove_event_vector(change["event_id"])
+            remove_event_vector(change_row["event_id"])
         else:
             changed_row_list.append(event_row)
     update_event_vectors(changed_row_list)
@@ -91,18 +103,21 @@ def read_unread_event_changes():
     # --- Bước 3: lưu file vector rồi mới đánh dấu đã đọc
     # (tắt giữa chừng thì thư vẫn chưa đọc, lần sau làm lại) ---
     save_store()
-    for change in change_list:
-        mark_event_change_read(change["event_id"], change["updated_at"])
+    for change_row in change_list:
+        mark_event_change_read(change_row["event_id"], change_row["updated_at"])
     print("Đã đọc", len(change_list), "thư, cập nhật vector của các sự kiện vừa thêm/sửa")
     return len(change_list)
 
 
-def get_vector_status():
+def get_vector_status() -> VectorStatusResponse:
     # Số sự kiện đã có vector và số thư chưa đọc (sự kiện đang chờ tạo lại vector)
-    return {"vector_count": count_vectors(), "unread_change_count": count_unread_event_changes()}
+    return VectorStatusResponse(
+        vector_count=count_vectors(),
+        unread_change_count=count_unread_event_changes(),
+    )
 
 
-def event_vector_loop(stop_event):
+def event_vector_loop(stop_event: threading.Event) -> None:
     # Việc của thread nền: chuẩn bị kho vector,
     # rồi cứ EVENT_SYNC_SECONDS giây đọc hộp thư 1 lần tới khi API tắt
     while stop_event.is_set() == False:

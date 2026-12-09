@@ -1,10 +1,10 @@
 # DTO log hành vi user: dữ liệu đi từ API sang worker (qua hàng đợi RAM và file .batch).
 # Luồng đi của 1 log:
 #
-#   routers/recommend_router.py, services/recommend_service.py  tạo log (ActionLog, ShowLog)
-#     -> workers/log_queue.py     gom thành lô, ghi file .batch (mỗi dòng 1 log dạng JSON)
-#     -> workers/worker.py        đọc file lô
-#     -> services/score_service.py tính điểm yêu thích từ log
+#   routers/recommendation_router.py, services/recommendation_service.py  tạo log (ActionLog, ShowLog)
+#     -> workers/interaction_log_queue.py     gom thành lô, ghi file .batch (mỗi dòng 1 log dạng JSON)
+#     -> workers/interaction_score_worker.py        đọc file lô
+#     -> services/interaction_score_service.py tính điểm yêu thích từ log
 #
 # Dùng TypedDict (không dùng class Pydantic như schema của API):
 #   - Dữ liệu đã được kiểm tra ở cửa vào API

@@ -39,9 +39,9 @@ Vì không thể tin tuyệt đối câu SQL do AI viết, bảo mật nằm ở
    chỉ để lại dòng thuộc nhà tổ chức đang hỏi. JOIN bao nhiêu bảng cũng không thấy dữ liệu người khác.
 3. Giao dịch `READ ONLY`, giới hạn thời gian chạy, không cho gọi `set_config`,
    bọc câu SQL trong subquery (không chen được câu thứ 2).
-4. Lớp phụ trước khi xuống DB: `ai/sql_guard.py` chỉ cho đúng 1 câu SELECT.
+4. Lớp phụ trước khi xuống DB: `ai/read_only_query_guard.py` chỉ cho đúng 1 câu SELECT.
 
-Chi tiết: `ai_service/sql/chat_setup.sql`, `ai_service/repositories/chat_repository.py` (hàm `run_llm_sql`).
+Chi tiết: `ai_service/sql/chat_setup.sql`, `ai_service/repositories/organizer_chat_repository.py` (hàm `run_llm_sql`).
 
 ### 2 file test
 

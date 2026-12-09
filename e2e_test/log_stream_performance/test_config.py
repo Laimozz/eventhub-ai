@@ -15,7 +15,7 @@ RESULT_FOLDER = os.path.join(TEST_FOLDER, "results")  # kết quả đo, biểu 
 # ====== SERVER ======
 SERVER_HOST = "127.0.0.1"
 OLD_SERVER_PORT = 8801  # server cách cũ: mỗi log mở kết nối DB mới, INSERT, COMMIT
-STREAM_SERVER_PORT = 8802  # cách mới: ai_service/main.py + workers/worker.py
+STREAM_SERVER_PORT = 8802  # cách mới: ai_service/main.py + workers/interaction_score_worker.py
 # server cách cũ có pool: dùng lại kết nối DB, nhưng vẫn INSERT + COMMIT từng log
 OLD_POOL_SERVER_PORT = 8803
 

@@ -1,6 +1,6 @@
 # Controller của chatbot AI cho nhà tổ chức.
-# Chỉ kiểm tra quyền và đầu vào rồi gọi services/chat_service.py.
-# Khuôn dữ liệu vào/ra (DTO) ở dto/chat_dto.py.
+# Chỉ kiểm tra quyền và đầu vào rồi gọi services/organizer_chat_service.py.
+# Khuôn dữ liệu vào/ra (DTO) ở dto/organizer_chat_dto.py.
 #
 # Luồng: frontend -> backend Spring (kiểm tra JWT, phiên đăng nhập,
 # role ORGANIZER) -> AI service. Backend gửi kèm 2 header:
@@ -17,8 +17,8 @@ from routers.dependencies import get_current_organizer
 # từ file: config.py - model LLM, độ dài câu hỏi tối đa
 from config import LLM_DEFAULT_MODEL, CHAT_MAX_QUESTION_LENGTH
 
-# từ file: dto/chat_dto.py - khuôn dữ liệu vào/ra của API
-from dto.chat_dto import (
+# từ file: dto/organizer_chat_dto.py - khuôn dữ liệu vào/ra của API
+from dto.organizer_chat_dto import (
     ChatInput,
     ChatResponse,
     MessagePageResponse,
@@ -26,15 +26,18 @@ from dto.chat_dto import (
     ChatQuota,
 )
 
-# từ file: services/chat_service.py - nghiệp vụ chatbot AI cho nhà tổ chức
-from services.chat_service import (
+# từ file: models/ai_chat_model.py - 1 cuộc trò chuyện (bảng ai_conversations)
+from models.ai_chat_model import AiConversation
+
+# từ file: services/organizer_chat_service.py - nghiệp vụ chatbot AI cho nhà tổ chức
+from services.organizer_chat_service import (
     answer_question,
     get_chat_messages,
     CHAT_PAGE_SIZE,
 )
 
-# từ file: repositories/chat_repository.py - hạn mức token (ChatQuota), danh sách cuộc trò chuyện
-from repositories.chat_repository import get_token_quota, get_conversations
+# từ file: repositories/organizer_chat_repository.py - hạn mức token (ChatQuota), danh sách cuộc trò chuyện
+from repositories.organizer_chat_repository import get_token_quota, get_conversations
 
 # ====== Hằng số chỉ dùng trong file này ======
 ALLOWED_LLM_MODEL_LIST = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
@@ -44,30 +47,38 @@ router = APIRouter()
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(chat_input: ChatInput, organizer_id: int = Depends(get_current_organizer)):
+def chat(chat_input: ChatInput, organizer_id: int = Depends(get_current_organizer)) -> ChatResponse:
     # Nhà tổ chức gửi 1 câu hỏi.
     # Dùng def thường: hàm này chờ Gemini và DB, FastAPI tự chạy ở thread riêng
-    question = chat_input.question.strip()
-    if question == "":
-        raise HTTPException(status_code=400, detail="Câu hỏi đang trống")
-    if len(question) > CHAT_MAX_QUESTION_LENGTH:
-        raise HTTPException(status_code=400, detail="Câu hỏi quá dài")
+    question_text: str = chat_input.question.strip()
+    if question_text == "":
+        raise HTTPException(
+            status_code=400,
+            detail="Câu hỏi đang trống",
+        )
+    if len(question_text) > CHAT_MAX_QUESTION_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail="Câu hỏi quá dài",
+        )
 
-    model_name = chat_input.model_name
+    model_name: str = chat_input.model_name
     if model_name not in ALLOWED_LLM_MODEL_LIST:
         model_name = LLM_DEFAULT_MODEL
-    return answer_question(organizer_id, chat_input.conversation_id, question, model_name)
+    return answer_question(organizer_id, chat_input.conversation_id, question_text, model_name)
 
 
 @router.get("/chat/conversations", response_model=ConversationListResponse)
-def chat_conversations(organizer_id: int = Depends(get_current_organizer)):
+def chat_conversations(
+    organizer_id: int = Depends(get_current_organizer),
+) -> ConversationListResponse:
     # Danh sách cuộc trò chuyện (cột bên trái màn hình chat)
-    conversation_list = get_conversations(organizer_id, CHAT_PAGE_SIZE)
+    conversation_list: list[AiConversation] = get_conversations(organizer_id, CHAT_PAGE_SIZE)
     return ConversationListResponse(conversation_list=conversation_list)
 
 
 @router.get("/chat/quota", response_model=ChatQuota)
-def chat_quota(organizer_id: int = Depends(get_current_organizer)):
+def chat_quota(organizer_id: int = Depends(get_current_organizer)) -> ChatQuota:
     # Số token còn lại trong tháng,
     # để frontend hiện "Còn X token" hoặc nút "Mua thêm gói"
     return get_token_quota(organizer_id)
@@ -76,10 +87,15 @@ def chat_quota(organizer_id: int = Depends(get_current_organizer)):
 @router.get("/chat/{conversation_id}/messages", response_model=MessagePageResponse)
 def chat_messages(
     conversation_id: int, before_id: int = 0, organizer_id: int = Depends(get_current_organizer)
-):
+) -> MessagePageResponse:
     # Tin nhắn của 1 cuộc trò chuyện.
     # Mở chat: before_id = 0. Cuộn lên: before_id = id tin cũ nhất đang hiện
-    result = get_chat_messages(organizer_id, conversation_id, before_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy cuộc trò chuyện")
-    return result
+    message_page_response: MessagePageResponse | None = get_chat_messages(
+        organizer_id, conversation_id, before_id
+    )
+    if message_page_response is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy cuộc trò chuyện",
+        )
+    return message_page_response

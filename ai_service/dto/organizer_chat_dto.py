@@ -1,7 +1,7 @@
 # DTO của chatbot cho nhà tổ chức:
-#   - API nhận vào / trả ra (routers/chat_router.py): ChatInput, ChatResponse, MessageItem,
+#   - API nhận vào / trả ra (routers/organizer_chat_router.py): ChatInput, ChatResponse, MessageItem,
 #     MessagePageResponse, ConversationListResponse, ChatQuota
-#   - câu trả lời Gemini gửi về (ai/llm_client.py): SqlAnswer
+#   - câu trả lời Gemini gửi về (ai/gemini_client.py): SqlAnswer
 
 # thư viện chuẩn Python: datetime - kiểu ngày giờ của tin nhắn
 from datetime import datetime
@@ -12,8 +12,8 @@ from typing import Any
 # thư viện: pydantic - khai báo lớp dữ liệu (BaseModel), tự kiểm tra kiểu khi tạo
 from pydantic import BaseModel
 
-# từ file: models/chat_model.py - 1 cuộc trò chuyện (bảng ai_conversations)
-from models.chat_model import AiConversation
+# từ file: models/ai_chat_model.py - 1 cuộc trò chuyện (bảng ai_conversations)
+from models.ai_chat_model import AiConversation
 
 
 class ChatInput(BaseModel):
@@ -35,7 +35,7 @@ class ChatResponse(BaseModel):
     message: str  # câu nói với nhà tổ chức (tiếng Việt)
     sql: str  # câu SQL AI đã viết (frontend hiện trong nút "Xem SQL")
     rows: list[dict[str, Any]]  # bảng kết quả, mỗi dòng là {tên cột: giá trị}
-    # Cách hiện kết quả (services/chat_service.py, answer_question bước 6):
+    # Cách hiện kết quả (services/organizer_chat_service.py, answer_question bước 6):
     # cards  : mỗi dòng 1 card, ảnh ở image_column, tên in đậm ở title_column
     # number : 1 con số lớn · table : bảng · none : không có kết quả SQL
     view: str = "table"
@@ -88,7 +88,7 @@ class ChatQuota(BaseModel):
 
 
 class SqlAnswer(BaseModel):
-    # Câu trả lời Gemini gửi về cho 1 câu hỏi (ai/llm_client.py, ask_llm_for_sql),
+    # Câu trả lời Gemini gửi về cho 1 câu hỏi (ai/gemini_client.py, ask_llm_for_sql),
     # đúng khuôn ANSWER_SCHEMA, kèm số token đã dùng
     type: str  # sql / clarify / refuse
     sql: str

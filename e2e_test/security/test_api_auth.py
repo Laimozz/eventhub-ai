@@ -32,8 +32,8 @@ from fastapi.testclient import TestClient
 # từ file: ai_service/main.py - app FastAPI
 from main import app
 
-# từ file: ai_service/workers/log_queue.py - hàng đợi RAM (để xem log nào đã được nhận)
-from workers.log_queue import log_queue
+# từ file: ai_service/workers/interaction_log_queue.py - hàng đợi RAM (để xem log nào đã được nhận)
+from workers.interaction_log_queue import log_queue
 
 client = TestClient(app)
 USER_ID = 7

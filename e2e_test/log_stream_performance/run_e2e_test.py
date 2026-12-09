@@ -4,7 +4,7 @@
 #   - Cách cũ         : old_db_server.py, mỗi log mở kết nối mới, INSERT + COMMIT vào PostgreSQL
 #   - Cách cũ có pool : old_db_pool_server.py, dùng lại kết nối nhưng vẫn INSERT + COMMIT từng log
 #   - Cách mới        : ai_service/main.py (hàng đợi RAM -> file lô)
-#                       + ai_service/workers/worker.py (tính điểm, ghi điểm vào PostgreSQL theo lô)
+#                       + ai_service/workers/interaction_score_worker.py (tính điểm, ghi điểm vào PostgreSQL theo lô)
 # Kết quả (số liệu, biểu đồ, báo cáo) nằm trong results/<thời gian chạy>/
 
 # thư viện: psycopg2 - tạo database và bảng test, đếm số dòng
@@ -77,9 +77,9 @@ from make_report import create_report
 
 # Thêm thư mục ai_service vào đường dẫn import để dùng lại đúng công thức điểm của dự án
 sys.path.insert(0, AI_SERVICE_FOLDER)
-# từ file: ai_service/services/score_service.py - điểm cho 1 lần xem
+# từ file: ai_service/services/interaction_score_service.py - điểm cho 1 lần xem
 # (để tự tính điểm đúng rồi so với kết quả của worker)
-from services.score_service import get_view_score
+from services.interaction_score_service import get_view_score
 
 
 def prepare_test_database():
@@ -497,7 +497,7 @@ def run_stream_mode(warm_up_plan, level_plan_list, output_folder):
     )
     wait_until_server_ready(STREAM_SERVER_PORT)
     worker_process, worker_log = start_process(
-        [sys.executable, "-m", "workers.worker"],
+        [sys.executable, "-m", "workers.interaction_score_worker"],
         AI_SERVICE_FOLDER,
         os.path.join(output_folder, "stream_worker.log"),
     )

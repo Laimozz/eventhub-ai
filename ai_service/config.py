@@ -109,7 +109,7 @@ FEED_CLOSE_GRACE_SECONDS = 60
 
 # ====== EMBEDDING (vector sự kiện, chỉ dùng Gemini) ======
 # Mỗi sự kiện được đổi thành 1 vector bằng model embedding của Gemini (ai/gemini_embedding.py),
-# lưu trong kho vector (ai/vector_store.py). Cùng 1 kho dùng cho cả 2 việc:
+# lưu trong kho vector (ai/event_vector_store.py). Cùng 1 kho dùng cho cả 2 việc:
 #   - tìm kiếm (/search): so vector câu người dùng gõ với vector sự kiện
 #   - gợi ý (/recommend): so vector sự kiện với vector các sự kiện user thích
 # Bật/tắt phần vector (1 = bật). Bài test hiệu năng ghi log tắt đi để chỉ đo phần nhận log
@@ -162,11 +162,12 @@ ASSISTANT_MODEL = os.getenv("ASSISTANT_MODEL", "gemini-3.5-flash-lite")
 ASSISTANT_THINKING_LEVEL = os.getenv("ASSISTANT_THINKING_LEVEL", "minimal")
 
 
-def make_folders():
+def make_folders() -> None:
     # Tạo thư mục part_0, part_1, ... cho cả pending và done, và thư mục vectors
+    part_number: int
     for part_number in range(NUMBER_OF_PART):
-        pending_part_folder = os.path.join(PENDING_FOLDER, "part_" + str(part_number))
-        done_part_folder = os.path.join(DONE_FOLDER, "part_" + str(part_number))
+        pending_part_folder: str = os.path.join(PENDING_FOLDER, "part_" + str(part_number))
+        done_part_folder: str = os.path.join(DONE_FOLDER, "part_" + str(part_number))
 
         # hàm thư viện os: tạo thư mục, đã có rồi thì bỏ qua
         os.makedirs(pending_part_folder, exist_ok=True)

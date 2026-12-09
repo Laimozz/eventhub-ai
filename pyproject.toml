@@ -5,8 +5,9 @@
 [tool.black]
 # Mỗi dòng tối đa 100 ký tự: vừa màn hình, không phải kéo ngang khi đọc
 line-length = 100
-# Danh sách ngắn thì gom lại 1 dòng, dài quá 100 ký tự mới tách mỗi phần tử 1 dòng
-skip-magic-trailing-comma = true
+# Có dấu phẩy sau phần tử cuối thì luôn tách mỗi phần tử 1 dòng (dù ngắn):
+# tạo đối tượng / dict nhiều trường thì mỗi trường 1 dòng cho dễ đọc
+skip-magic-trailing-comma = false
 # Không đụng vào dữ liệu sinh ra khi chạy
 extend-exclude = '''
 (

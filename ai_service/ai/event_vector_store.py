@@ -29,40 +29,40 @@ VECTOR_VERSION = "gemini-embedding-001|768|5"
 
 vector_by_id: dict[int, numpy.ndarray] = {}  # {id sự kiện: vector 768 chiều}
 # (danh sách id, ma trận) ghép sẵn để tìm nhanh; kho đổi thì về None
-matrix_cache: tuple[list[int], numpy.ndarray] | None = None
+event_matrix_cache: tuple[list[int], numpy.ndarray] | None = None
 store_lock = threading.Lock()
 
 
 def get_matrix() -> tuple[list[int], numpy.ndarray]:
     # Ghép các vector thành ma trận (mỗi hàng 1 sự kiện). Phải gọi trong store_lock
-    global matrix_cache
-    if matrix_cache is None:
+    global event_matrix_cache
+    if event_matrix_cache is None:
         id_list: list[int] = []
         vector_list: list[numpy.ndarray] = []
         event_id: int
         for event_id in vector_by_id:
             id_list.append(event_id)
             vector_list.append(vector_by_id[event_id])
-        matrix: numpy.ndarray = numpy.array(vector_list, dtype=numpy.float32)
-        matrix_cache = (id_list, matrix)
-    return matrix_cache
+        event_matrix: numpy.ndarray = numpy.array(vector_list, dtype=numpy.float32)
+        event_matrix_cache = (id_list, event_matrix)
+    return event_matrix_cache
 
 
-def set_event_vector(event_id: int, vector: numpy.ndarray) -> None:
+def set_event_vector(event_id: int, event_vector: numpy.ndarray) -> None:
     # Thêm vector cho sự kiện mới, hoặc thay vector của sự kiện vừa sửa
-    global matrix_cache
+    global event_matrix_cache
     with store_lock:
-        vector_by_id[event_id] = vector
-        matrix_cache = None
+        vector_by_id[event_id] = event_vector
+        event_matrix_cache = None
 
 
 def remove_event_vector(event_id: int) -> None:
     # Xóa vector của sự kiện đã bị xóa khỏi DB
-    global matrix_cache
+    global event_matrix_cache
     with store_lock:
         if event_id in vector_by_id:
             del vector_by_id[event_id]
-            matrix_cache = None
+            event_matrix_cache = None
 
 
 def count_vectors() -> int:
@@ -70,8 +70,8 @@ def count_vectors() -> int:
         return len(vector_by_id)
 
 
-def find_nearest_events(query_text: str, top_n: int) -> dict[int, float]:
-    # top_n sự kiện có vector gần câu tìm kiếm nhất.
+def find_nearest_events(query_text: str, result_limit: int) -> dict[int, float]:
+    # result_limit sự kiện có vector gần câu tìm kiếm nhất.
     # Trả về: dict {id sự kiện: độ giống cosine}, gần nhất đứng trước.
     # Gọi Gemini lỗi (mất mạng, hết lượt) thì trả về dict rỗng
 
@@ -87,24 +87,26 @@ def find_nearest_events(query_text: str, top_n: int) -> dict[int, float]:
         if len(vector_by_id) == 0:
             return {}
         id_list: list[int]
-        matrix: numpy.ndarray
-        id_list, matrix = get_matrix()
+        event_matrix: numpy.ndarray
+        id_list, event_matrix = get_matrix()
     # vector đã chuẩn hóa độ dài 1 nên tích vô hướng chính là độ giống cosine
     # (matrix @ vector: nhân ma trận, ra độ giống của từng sự kiện)
-    score_array: numpy.ndarray = matrix @ query_vector  # độ giống của từng sự kiện
+    score_array: numpy.ndarray = event_matrix @ query_vector  # độ giống của từng sự kiện
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
     position_list: numpy.ndarray = numpy.argsort(-score_array)
 
     score_by_event_id: dict[int, float] = {}
-    position: int
-    for position in position_list:
-        if len(score_by_event_id) >= top_n:
+    event_position: int
+    for event_position in position_list:
+        if len(score_by_event_id) >= result_limit:
             break
-        score_by_event_id[id_list[position]] = float(score_array[position])
+        score_by_event_id[id_list[event_position]] = float(score_array[event_position])
     return score_by_event_id
 
 
-def find_similar_events(seed_event_id_list: list[int], weight_list: list[float]) -> dict[int, float]:
+def find_similar_events(
+    seed_event_id_list: list[int], weight_list: list[float]
+) -> dict[int, float]:
     # Điểm giống của TẤT CẢ sự kiện với 1 nhóm sự kiện gốc:
     #   điểm(X) = trung bình có trọng số (weight_list) của cosine(X, từng sự kiện gốc)
     # Sự kiện gốc chưa có vector (vừa tạo) thì bỏ qua.
@@ -112,34 +114,34 @@ def find_similar_events(seed_event_id_list: list[int], weight_list: list[float])
     with store_lock:
         seed_vector_list: list[numpy.ndarray] = []
         seed_weight_list: list[float] = []
-        index: int
-        for index in range(len(seed_event_id_list)):
-            seed_event_id: int = seed_event_id_list[index]
+        seed_position: int
+        for seed_position in range(len(seed_event_id_list)):
+            seed_event_id: int = seed_event_id_list[seed_position]
             if seed_event_id in vector_by_id:
                 seed_vector_list.append(vector_by_id[seed_event_id])
-                seed_weight_list.append(weight_list[index])
+                seed_weight_list.append(weight_list[seed_position])
         if len(seed_vector_list) == 0:
             return {}
         id_list: list[int]
-        matrix: numpy.ndarray
-        id_list, matrix = get_matrix()
+        event_matrix: numpy.ndarray
+        id_list, event_matrix = get_matrix()
 
     # Nhân ma trận 1 lần: hàng i, cột j = cosine(sự kiện i, gốc j), rồi lấy trung bình có trọng số
     # (seed_matrix.T: xoay ma trận gốc để mỗi cột là 1 sự kiện gốc)
     seed_matrix: numpy.ndarray = numpy.array(seed_vector_list, dtype=numpy.float32)
-    similarity_matrix: numpy.ndarray = matrix @ seed_matrix.T
+    similarity_matrix: numpy.ndarray = event_matrix @ seed_matrix.T
     weight_array: numpy.ndarray = numpy.array(seed_weight_list, dtype=numpy.float32)
     score_array: numpy.ndarray = similarity_matrix @ weight_array / weight_array.sum()
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
     position_list: numpy.ndarray = numpy.argsort(-score_array)
 
     score_by_event_id: dict[int, float] = {}
-    position: int
-    for position in position_list:
-        event_id: int = id_list[position]
+    event_position: int
+    for event_position in position_list:
+        event_id: int = id_list[event_position]
         if event_id in seed_event_id_list:
             continue
-        score_by_event_id[event_id] = float(score_array[position])
+        score_by_event_id[event_id] = float(score_array[event_position])
     return score_by_event_id
 
 
@@ -147,13 +149,15 @@ def load_store() -> bool:
     # Đọc file vector. Trả về True nếu đọc được và đúng phiên bản, False nếu cần tạo lại từ đầu
     if os.path.exists(VECTOR_FILE) == False:
         return False
-    saved_file = numpy.load(VECTOR_FILE, allow_pickle=False)  # các mảng đã lưu: version, id_list, vectors
-    file_is_old: bool = False
+    saved_file: numpy.lib.npyio.NpzFile = numpy.load(
+        VECTOR_FILE, allow_pickle=False
+    )  # các mảng đã lưu: version, id_list, vectors
+    is_old_file: bool = False
     if "version" not in saved_file.files:
-        file_is_old = True
+        is_old_file = True
     elif str(saved_file["version"]) != VECTOR_VERSION:
-        file_is_old = True
-    if file_is_old:
+        is_old_file = True
+    if is_old_file:
         print("File vector được tạo bằng model hoặc cách ghép chữ khác, sẽ tạo lại toàn bộ vector")
         return False
     id_list: list[int] = saved_file["id_list"].tolist()
@@ -169,13 +173,13 @@ def save_store() -> None:
         if len(vector_by_id) == 0:
             return
         id_list: list[int]
-        matrix: numpy.ndarray
-        id_list, matrix = get_matrix()
+        event_matrix: numpy.ndarray
+        id_list, event_matrix = get_matrix()
     temp_path: str = VECTOR_FILE + ".tmp.npz"
     numpy.savez(
         temp_path,
         id_list=numpy.array(id_list, dtype=numpy.int64),
-        vectors=matrix,
+        vectors=event_matrix,
         version=numpy.array(VECTOR_VERSION),
     )
     os.replace(temp_path, VECTOR_FILE)

@@ -1,6 +1,6 @@
 # Hàm chạy SQL dùng chung cho mọi repository (tài khoản backend DB_CONFIG).
 # Riêng câu SQL do AI viết thì KHÔNG dùng các hàm này,
-# mà dùng run_llm_sql trong chat_repository.py (tài khoản chỉ đọc).
+# mà dùng run_llm_sql trong organizer_chat_repository.py (tài khoản chỉ đọc).
 
 # thư viện chuẩn Python: threading - khóa khi nhiều thread cùng tạo bể kết nối
 import threading
@@ -26,11 +26,11 @@ from psycopg2 import pool
 # psycopg2 chỉ giữ lại tối đa POOL_KEEP_CONNECTIONS kết nối khi trả về bể, dư thì đóng
 POOL_KEEP_CONNECTIONS = 4
 POOL_MAX_CONNECTIONS = 10
-connection_pool = None
+connection_pool: pool.ThreadedConnectionPool | None = None  # tạo ở lần gọi đầu tiên
 pool_lock = threading.Lock()
 
 
-def get_connection():
+def get_connection() -> psycopg2.extensions.connection:
     # Lấy 1 kết nối từ bể (tạo bể ở lần gọi đầu tiên). Bể hết chỗ thì mở kết nối riêng
     global connection_pool
     with pool_lock:
@@ -44,81 +44,88 @@ def get_connection():
         return psycopg2.connect(**DB_CONFIG)
 
 
-def release_connection(connection, broken):
+def release_connection(db_connection: psycopg2.extensions.connection, is_broken: bool) -> None:
     # Trả kết nối về bể. Kết nối lỗi (DB khởi động lại...) thì đóng hẳn, lần sau bể mở cái mới
+    if connection_pool is None:
+        db_connection.close()
+        return
     try:
-        if not broken and not connection.closed:
+        if not is_broken and not db_connection.closed:
             # Kết thúc giao dịch đang mở để lần dùng sau bắt đầu sạch
-            connection.rollback()
-        connection_pool.putconn(connection, close=broken or bool(connection.closed))
+            db_connection.rollback()
+        connection_pool.putconn(db_connection, close=is_broken or bool(db_connection.closed))
     except (pool.PoolError, KeyError):
         # Kết nối mở riêng (không thuộc bể)
-        connection.close()
+        db_connection.close()
     except psycopg2.Error:
-        connection_pool.putconn(connection, close=True)
+        connection_pool.putconn(db_connection, close=True)
 
 
-def run_query(sql, params):
+def run_query(sql_text: str, sql_params: dict | tuple | None) -> list[dict]:
     # Chạy 1 câu SELECT và trả về list các dòng (mỗi dòng là dict)
-    connection = get_connection()
-    broken = True
+    db_connection: psycopg2.extensions.connection = get_connection()
+    is_broken: bool = True
     try:
         # RealDictCursor: mỗi dòng là dict (lấy giá trị bằng tên cột)
-        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        db_cursor: psycopg2.extensions.cursor
+        with db_connection.cursor(cursor_factory=RealDictCursor) as db_cursor:
             # hàm thư viện psycopg2: chạy câu SQL,
             # truyền tham số riêng (tránh lỗi bảo mật SQL injection)
-            cursor.execute(sql, params)
+            db_cursor.execute(sql_text, sql_params)
             # hàm thư viện psycopg2: lấy hết kết quả
-            row_list = cursor.fetchall()
-        broken = False
+            row_list: list[dict] = db_cursor.fetchall()
+        is_broken = False
     finally:
-        release_connection(connection, broken)
+        release_connection(db_connection, is_broken)
     return row_list
 
 
-def run_update(sql, params):
+def run_update(sql_text: str, sql_params: dict | tuple | None) -> None:
     # Chạy 1 câu UPDATE / INSERT / DELETE rồi lưu lại
-    connection = get_connection()
-    broken = True
+    db_connection: psycopg2.extensions.connection = get_connection()
+    is_broken: bool = True
     try:
-        with connection.cursor() as cursor:
+        db_cursor: psycopg2.extensions.cursor
+        with db_connection.cursor() as db_cursor:
             # hàm thư viện psycopg2: chạy câu SQL, truyền tham số riêng
-            cursor.execute(sql, params)
+            db_cursor.execute(sql_text, sql_params)
         # hàm thư viện psycopg2: lưu thay đổi
-        connection.commit()
-        broken = False
+        db_connection.commit()
+        is_broken = False
     finally:
-        release_connection(connection, broken)
+        release_connection(db_connection, is_broken)
 
 
-def run_insert(sql, params):
+def run_insert(sql_text: str, sql_params: dict | tuple | None) -> int:
     # Chạy 1 câu INSERT ... RETURNING id, lưu lại, rồi trả về id của dòng vừa thêm
-    connection = get_connection()
-    broken = True
+    db_connection: psycopg2.extensions.connection = get_connection()
+    is_broken: bool = True
     try:
-        with connection.cursor() as cursor:
+        db_cursor: psycopg2.extensions.cursor
+        with db_connection.cursor() as db_cursor:
             # hàm thư viện psycopg2: chạy câu SQL, truyền tham số riêng
-            cursor.execute(sql, params)
+            db_cursor.execute(sql_text, sql_params)
             # hàm thư viện psycopg2: lấy dòng kết quả đầu tiên, cột đầu tiên chính là id vừa tạo
-            new_id = cursor.fetchone()[0]
+            new_id: int = db_cursor.fetchone()[0]
         # hàm thư viện psycopg2: lưu thay đổi
-        connection.commit()
-        broken = False
+        db_connection.commit()
+        is_broken = False
     finally:
-        release_connection(connection, broken)
+        release_connection(db_connection, is_broken)
     return new_id
 
 
-def run_insert_row(sql, params):
+def run_insert_row(sql_text: str, sql_params: dict | tuple | None) -> dict:
     # Chạy 1 câu INSERT ... RETURNING <các cột>, lưu lại, rồi trả về dòng vừa thêm (dict)
-    connection = get_connection()
-    broken = True
+    db_connection: psycopg2.extensions.connection = get_connection()
+    is_broken: bool = True
     try:
-        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            cursor.execute(sql, params)
-            new_row = cursor.fetchone()
-        connection.commit()
-        broken = False
+        db_cursor: psycopg2.extensions.cursor
+        with db_connection.cursor(cursor_factory=RealDictCursor) as db_cursor:
+            db_cursor.execute(sql_text, sql_params)
+            new_row: dict = db_cursor.fetchone()
+        db_connection.commit()
+        is_broken = False
     finally:
-        release_connection(connection, broken)
+        release_connection(db_connection, is_broken)
     return new_row

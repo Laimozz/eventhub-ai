@@ -1,4 +1,4 @@
-# DTO của API gợi ý, tìm kiếm, nhận log (routers/recommend_router.py).
+# DTO của API gợi ý, tìm kiếm, nhận log (routers/recommendation_router.py).
 # ...Input: dữ liệu API nhận vào. ...Response: dữ liệu API trả ra.
 
 # thư viện: pydantic - khai báo lớp dữ liệu (BaseModel), tự kiểm tra kiểu khi tạo

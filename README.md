@@ -8,7 +8,7 @@ Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
 
 ```
 Log user:  POST /log -> hàng đợi RAM -> thread ghi file (chia theo user_id) -> file .batch
-           -> workers/worker.py (NUMBER_OF_PART thread) -> cập nhật bảng user_event_scores (PostgreSQL)
+           -> workers/interaction_score_worker.py (NUMBER_OF_PART thread) -> cập nhật bảng user_event_scores (PostgreSQL)
 Gợi ý:     GET /recommend/... -> đọc điểm của user + sự kiện/vé từ PostgreSQL
 Vector:    admin/nhà tổ chức sửa sự kiện -> trigger ghi event_ai_sync_logs (DB) -> thread trong API mã hóa lại
            đúng sự kiện đó -> ma trận vector trên RAM + file log_data/vectors/event_vectors.npz
@@ -32,35 +32,35 @@ ai_service/
 ├── config.py                   cấu hình dùng chung, đọc file .env (hằng số chỉ 1 file dùng thì khai báo ngay đầu file đó)
 ├── setup_chat_db.py            chuẩn bị DB cho chatbot (chạy 1 lần)
 ├── routers/                    CONTROLLER: nhận request, kiểm tra đầu vào, gọi services
-│   ├── recommend_router.py         /log, /recommend/*, /search, /vector-status
-│   └── chat_router.py              /chat/* (chỉ backend gọi được, kiểm tra bằng Depends)
+│   ├── recommendation_router.py         /log, /recommend/*, /search, /vector-status
+│   └── organizer_chat_router.py              /chat/* (chỉ backend gọi được, kiểm tra bằng Depends)
 ├── models/                     MODELS: mỗi lớp = 1 bảng DB mà AI service đọc / ghi
-│   ├── score_model.py              UserEventScore (user_event_scores), UserScoreState (user_score_states)
-│   └── chat_model.py               AiConversation (ai_conversations), AiMessage (ai_messages)
+│   ├── user_score_model.py              UserEventScore (user_event_scores), UserScoreState (user_score_states)
+│   └── ai_chat_model.py               AiConversation (ai_conversations), AiMessage (ai_messages)
 ├── dto/                        DTO: dữ liệu đi ra / vào AI service
-│   ├── recommend_dto.py            EventItem, FeedResponse, SearchResponse, RecommendResponse, ViewLogInput...
-│   ├── chat_dto.py                 ChatInput, ChatResponse, MessageItem, ChatQuota, SqlAnswer (Gemini trả về)
-│   ├── log_dto.py                  ActionLog, ShowLog (log gửi từ API sang worker)
+│   ├── recommendation_dto.py            EventItem, FeedResponse, SearchResponse, RecommendResponse, ViewLogInput...
+│   ├── organizer_chat_dto.py                 ChatInput, ChatResponse, MessageItem, ChatQuota, SqlAnswer (Gemini trả về)
+│   ├── interaction_log_dto.py                  ActionLog, ShowLog (log gửi từ API sang worker)
 │   └── assistant_dto.py            AssistantChatInput
 ├── services/                   NGHIỆP VỤ: ghép các bước
-│   ├── recommend_service.py        gợi ý cho bạn, sự kiện giống 1 sự kiện, tìm kiếm bằng vector Gemini
-│   ├── score_service.py            công thức điểm yêu thích, phiên gợi ý
+│   ├── recommendation_service.py        gợi ý cho bạn, sự kiện giống 1 sự kiện, tìm kiếm bằng vector Gemini
+│   ├── interaction_score_service.py            công thức điểm yêu thích, phiên gợi ý
 │   ├── vector_sync_service.py      đọc hộp thư event_ai_sync_logs, tạo lại vector sự kiện vừa sửa
-│   └── chat_service.py             luồng 1 câu hỏi chat: quota -> LLM -> kiểm tra SQL -> chạy SQL -> lưu tin nhắn
+│   └── organizer_chat_service.py             luồng 1 câu hỏi chat: quota -> LLM -> kiểm tra SQL -> chạy SQL -> lưu tin nhắn
 ├── repositories/               TẦNG SQL: chỉ chứa câu truy vấn
 │   ├── base_db.py                  run_query, run_update, run_insert (tài khoản backend)
-│   ├── event_repository.py         sự kiện, vé, hộp thư vector
-│   ├── score_repository.py         bảng điểm yêu thích user_event_scores, user_score_states
-│   └── chat_repository.py          chạy SQL của AI (tài khoản ai_readonly), cuộc trò chuyện, tin nhắn, quota, log
+│   ├── recommendation_event_repository.py         sự kiện, vé, hộp thư vector
+│   ├── interaction_score_repository.py         bảng điểm yêu thích user_event_scores, user_score_states
+│   └── organizer_chat_repository.py          chạy SQL của AI (tài khoản ai_readonly), cuộc trò chuyện, tin nhắn, quota, log
 ├── ai/                         PHẦN AI
 │   ├── gemini_embedding.py         đổi chữ thành vector bằng Gemini embedding
-│   ├── vector_store.py             kho vector sự kiện trên RAM + file .npz
-│   ├── llm_client.py               gọi Gemini, ép trả về JSON (sql / clarify / refuse)
-│   ├── sql_guard.py                chỉ cho 1 câu SELECT
+│   ├── event_vector_store.py             kho vector sự kiện trên RAM + file .npz
+│   ├── gemini_client.py               gọi Gemini, ép trả về JSON (sql / clarify / refuse)
+│   ├── read_only_query_guard.py                chỉ cho 1 câu SELECT
 │   └── chat_prompt.md              prompt: mô tả bảng, luật, ví dụ
 ├── workers/                    CHẠY NỀN
-│   ├── log_queue.py                hàng đợi RAM, gom lô, ghi file
-│   └── worker.py                   NUMBER_OF_PART thread tính điểm từ file lô, ghi điểm vào DB
+│   ├── interaction_log_queue.py                hàng đợi RAM, gom lô, ghi file
+│   └── interaction_score_worker.py                   NUMBER_OF_PART thread tính điểm từ file lô, ghi điểm vào DB
 └── sql/
     └── chat_setup.sql              tài khoản chỉ đọc, Row Level Security, 4 bảng của chatbot
 ```
@@ -80,7 +80,7 @@ E2E test (3 nhóm, mỗi nhóm có README riêng): [e2e_test/README.md](e2e_test
 cd ai_service
 pip install -r ../requirements.txt
 Cửa sổ 1: uvicorn main:app --port 8000
-Cửa sổ 2: python -m workers.worker
+Cửa sổ 2: python -m workers.interaction_score_worker
 Xem và thử API: http://127.0.0.1:8000/docs
 ```
 
@@ -95,7 +95,7 @@ Quy ước:
 
 **Xem log ở cửa sổ worker:** mỗi file lô mới, worker in từng log của từng user: lúc nào, làm gì (SHOW / VIEW / CHECKOUT / BUY),
 điểm sự kiện trước -> sau, chống F5 có cắt điểm không, phiên gợi ý nào bị đóng và card nào bị trừ bao nhiêu
-(`workers/log_printer.py`). Log tới cửa sổ worker chậm khoảng 2-3 giây (thời gian gom lô). 1 file lô in tối đa
+(`workers/interaction_log_printer.py`). Log tới cửa sổ worker chậm khoảng 2-3 giây (thời gian gom lô). 1 file lô in tối đa
 `LOG_PRINT_MAX_PER_BATCH` log. Khi đo tải thì tắt bằng `LOG_PRINT_ENABLED=0`.
 
 ## API

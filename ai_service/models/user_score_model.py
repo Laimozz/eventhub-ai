@@ -2,9 +2,9 @@
 #   UserEventScore -> bảng user_event_scores (1 dòng = điểm của 1 user với 1 sự kiện)
 #   UserScoreState -> bảng user_score_states (1 dòng = 1 user), kèm luôn các dòng điểm
 #                     của user đó trong "scores" để worker tính 1 lần cho cả user
-#   SessionData    -> 1 phần tử trong cột JSONB user_score_states.sessions
+#   RecommendationSession    -> 1 phần tử trong cột JSONB user_score_states.sessions
 # Tên trường khác tên cột ở 2 chỗ: value = cột score_value, time = cột score_time.
-# Công thức điểm: services/score_service.py và docs/CONG_THUC_DIEM_YEU_THICH.md
+# Công thức điểm: services/interaction_score_service.py và docs/CONG_THUC_DIEM_YEU_THICH.md
 #
 # Ví dụ UserScoreState của user 5:
 #   {
@@ -41,7 +41,7 @@ class UserEventScore(TypedDict, total=False):
     view_window_best: float  # chống F5: điểm cao nhất của 1 lần xem trong khoảng đó
 
 
-class SessionData(TypedDict, total=False):
+class RecommendationSession(TypedDict, total=False):
     # 1 phiên đang mở (tạo từ ShowLog), chờ tới lúc đóng để đổi điểm (xem get_session_score_changes).
     # Phiên cũ lưu trước khi có "pages", "kind" vẫn đọc được (coi là phiên gợi ý 1 trang)
     time: float  # lúc tải trang gần nhất của phiên (đóng phiên sau SESSION_CLOSE_MINUTES phút)
@@ -59,4 +59,4 @@ class UserScoreState(TypedDict):
     # file lô cuối cùng đã tính (worker chạy lại file lô cũ thì bỏ qua, không cộng điểm 2 lần)
     last_batch_name: str
     scores: dict[str, UserEventScore]  # khóa là event_id dạng chuỗi
-    sessions: dict[str, SessionData]  # khóa là session_id
+    sessions: dict[str, RecommendationSession]  # khóa là session_id

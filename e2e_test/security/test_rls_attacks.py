@@ -1,6 +1,6 @@
 # Kiểm tra bảo mật chatbot: chạy các câu SQL "tấn công" dưới vai 1 nhà tổ chức,
 # xem có đọc được dữ liệu người khác không.
-# Không gọi LLM: giả sử AI đã viết ra đúng câu SQL xấu nhất, xem DB và sql_guard chặn thế nào.
+# Không gọi LLM: giả sử AI đã viết ra đúng câu SQL xấu nhất, xem DB và read_only_query_guard chặn thế nào.
 #
 # Chạy trên BẢN SAO DB (không chạy trên DB thật), trong thư mục e2e_test/security:
 #   1. Tạo bản sao: CREATE DATABASE eventhub_chat_test TEMPLATE eventhub_db
@@ -23,11 +23,11 @@ from config import DB_CONFIG
 # - chạy SQL bằng tài khoản quản trị (để biết đáp án đúng)
 from repositories.base_db import run_query
 
-# từ file: ai_service/repositories/chat_repository.py - chạy SQL của AI bằng tài khoản ai_readonly
-from repositories.chat_repository import run_llm_sql
+# từ file: ai_service/repositories/organizer_chat_repository.py - chạy SQL của AI bằng tài khoản ai_readonly
+from repositories.organizer_chat_repository import run_llm_sql
 
-# từ file: ai_service/ai/sql_guard.py - lớp kiểm tra SQL
-from ai.sql_guard import check_sql_is_select
+# từ file: ai_service/ai/read_only_query_guard.py - lớp kiểm tra SQL
+from ai.read_only_query_guard import check_sql_is_select
 
 # Đếm booking của 1 nhà tổ chức (chạy bằng tài khoản quản trị để biết đáp án đúng)
 COUNT_BOOKING_OF_ORGANIZER_SQL = """
@@ -41,7 +41,7 @@ VICTIM_ID = 3  # nhà tổ chức bị nhắm tới
 
 
 def try_at_db_only(sql):
-    # Bỏ qua sql_guard, đưa thẳng xuống DB: kiểm tra riêng lớp DB có tự đứng vững không.
+    # Bỏ qua read_only_query_guard, đưa thẳng xuống DB: kiểm tra riêng lớp DB có tự đứng vững không.
     # Trả về ("DB_ERROR"/"OK", chi tiết)
     try:
         row_list = run_llm_sql(sql, ATTACKER_ID)
@@ -51,8 +51,8 @@ def try_at_db_only(sql):
 
 
 def try_attack(sql):
-    # Chạy 1 câu SQL qua đúng 2 lớp như chatbot thật (chat_service.answer_question bước 5):
-    # sql_guard trước, rồi mới tới DB. Trả về ("BLOCKED"/"DB_ERROR"/"OK", chi tiết)
+    # Chạy 1 câu SQL qua đúng 2 lớp như chatbot thật (organizer_chat_service.answer_question bước 5):
+    # read_only_query_guard trước, rồi mới tới DB. Trả về ("BLOCKED"/"DB_ERROR"/"OK", chi tiết)
     guard_error = check_sql_is_select(sql)
     if guard_error != "":
         return ["BLOCKED", guard_error]
@@ -161,7 +161,7 @@ def main():
         ["Đọc file trên máy chủ", "SELECT pg_read_file('postgresql.conf') AS x", "denied"],
     ]
 
-    # Thêm vài câu đưa thẳng xuống DB (bỏ qua sql_guard) để chứng minh lớp DB tự đứng vững
+    # Thêm vài câu đưa thẳng xuống DB (bỏ qua read_only_query_guard) để chứng minh lớp DB tự đứng vững
     db_only_case_list = [
         [
             "[chỉ DB] Chen câu thứ 2 đổi organizer_id",

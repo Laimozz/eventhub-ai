@@ -2,6 +2,9 @@
 # Muốn đổi sang LLM khác (Claude...) chỉ cần viết lại hàm ask_llm_for_sql,
 # giữ nguyên đầu vào / đầu ra.
 
+# thư viện chuẩn Python: typing - TextIO (kiểu của file chữ đang mở)
+from typing import TextIO
+
 # thư viện: google-genai - SDK chính thức của Google để gọi Gemini
 from google import genai
 
@@ -15,9 +18,8 @@ import os
 # từ file: config.py - mức suy nghĩ
 from config import LLM_THINKING_LEVEL
 
-
-# từ file: dto/chat_dto.py - câu trả lời Gemini gửi về
-from dto.chat_dto import SqlAnswer
+# từ file: dto/organizer_chat_dto.py - câu trả lời Gemini gửi về
+from dto.organizer_chat_dto import SqlAnswer
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)
@@ -36,7 +38,10 @@ CHAT_PROMPT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cha
 ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
-        "type": {"type": "string", "enum": ["sql", "clarify", "refuse"]},
+        "type": {
+            "type": "string",
+            "enum": ["sql", "clarify", "refuse"],
+        },
         "sql": {"type": "string"},  # chỉ có nội dung khi type = sql
         "clarify_question": {"type": "string"},  # chỉ có nội dung khi type = clarify
         "refuse_reason": {
@@ -46,11 +51,17 @@ ANSWER_SCHEMA = {
         "message": {"type": "string"},  # 1 câu tiếng Việt nói với nhà tổ chức
         # Cách frontend hiện kết quả: cards (danh sách đối tượng có ảnh/tên),
         # number (1 con số lớn), table (bảng thống kê), none (không có kết quả SQL)
-        "view": {"type": "string", "enum": ["cards", "number", "table", "none"]},
+        "view": {
+            "type": "string",
+            "enum": ["cards", "number", "table", "none"],
+        },
         "title_column": {"type": "string"},  # cột chứa tên riêng -> frontend in đậm
         "image_column": {"type": "string"},  # cột chứa link ảnh -> frontend hiện ảnh
         "follow_up": {"type": "string"},  # câu hỏi mời đi tiếp ("Xem thêm 5 khách nữa không?")
-        "suggestions": {"type": "array", "items": {"type": "string"}},  # nút bấm gửi nhanh
+        "suggestions": {
+            "type": "array",
+            "items": {"type": "string"},
+        },  # nút bấm gửi nhanh
     },
     "required": [
         "type",
@@ -74,7 +85,7 @@ gemini_client = None
 system_prompt = None
 
 
-def get_gemini_client():
+def get_gemini_client() -> genai.Client:
     # Tạo client Gemini ở lần gọi đầu tiên, các lần sau dùng lại
     global gemini_client
     if gemini_client is None:
@@ -85,16 +96,17 @@ def get_gemini_client():
     return gemini_client
 
 
-def get_system_prompt():
+def get_system_prompt() -> str:
     # Đọc prompt (mô tả bảng, luật viết SQL, ví dụ) từ chat_prompt.md ở lần gọi đầu tiên
     global system_prompt
     if system_prompt is None:
+        prompt_file: TextIO
         with open(CHAT_PROMPT_FILE, encoding="utf-8") as prompt_file:
             system_prompt = prompt_file.read()
     return system_prompt
 
 
-def make_refuse_answer(message: str) -> SqlAnswer:
+def make_refuse_answer(message_text: str) -> SqlAnswer:
     # Câu trả lời "từ chối" dựng sẵn, dùng khi Gemini lỗi, bị chặn hoặc không trả về gì.
     # Trả về: SqlAnswer
     return SqlAnswer(
@@ -102,7 +114,7 @@ def make_refuse_answer(message: str) -> SqlAnswer:
         sql="",
         clarify_question="",
         refuse_reason="unsafe",
-        message=message,
+        message=message_text,
         view="none",
         title_column="",
         image_column="",
@@ -128,14 +140,16 @@ def make_sql_answer(answer_data: dict) -> SqlAnswer:
     )
 
 
-def number_or_zero(value: int | None) -> int:
+def number_or_zero(number_value: int | None) -> int:
     # Gemini có lúc để trống (None) số token: coi như 0
-    if value is None:
+    if number_value is None:
         return 0
-    return value
+    return number_value
 
 
-def ask_llm_for_sql(question: str, history_list: list[dict[str, str]], model_name: str) -> SqlAnswer:
+def ask_llm_for_sql(
+    question_text: str, history_list: list[dict[str, str]], model_name: str
+) -> SqlAnswer:
     # Gửi câu hỏi (kèm vài tin nhắn gần nhất để hiểu ngữ cảnh) cho Gemini.
     #   question     - câu hỏi mới, ví dụ "Tháng này sự kiện nào bán nhiều vé nhất?"
     #   history_list - tin nhắn cũ [{"role": "user"/"assistant", "content": "..."}]
@@ -144,21 +158,32 @@ def ask_llm_for_sql(question: str, history_list: list[dict[str, str]], model_nam
 
     # --- Bước 1: ghép lịch sử + câu hỏi mới.
     # Gemini gọi vai trả lời là "model" (không phải "assistant") ---
-    content_list = []
+    content_list: list[types.Content] = []
+    old_message: dict[str, str]
     for old_message in history_list:
-        role = "user"
+        role_name: str = "user"
         if old_message["role"] == "assistant":
-            role = "model"
+            role_name = "model"
         # hàm thư viện google-genai: tạo 1 tin nhắn gồm vai trò và nội dung chữ
         content_list.append(
-            types.Content(role=role, parts=[types.Part(text=old_message["content"])])
+            types.Content(
+                role=role_name,
+                parts=[types.Part(text=old_message["content"])],
+            )
         )
-    content_list.append(types.Content(role="user", parts=[types.Part(text=question)]))
+    content_list.append(
+        types.Content(
+            role="user",
+            parts=[types.Part(text=question_text)],
+        )
+    )
 
     # --- Bước 2: gọi Gemini ---
     try:
         # hàm thư viện google-genai: gửi yêu cầu và chờ câu trả lời
-        response = get_gemini_client().models.generate_content(
+        gemini_response: (
+            types.GenerateContentResponse
+        ) = get_gemini_client().models.generate_content(
             model=model_name,
             contents=content_list,
             config=types.GenerateContentConfig(
@@ -181,31 +206,31 @@ def ask_llm_for_sql(question: str, history_list: list[dict[str, str]], model_nam
         return make_refuse_answer("Hệ thống AI đang bận, bạn thử lại sau nhé.")
 
     # --- Bước 3: số token đã dùng (để trừ quota) ---
-    usage = response.usage_metadata
-    prompt_tokens = 0
-    cached_tokens = 0
-    output_tokens = 0
-    if usage is not None:
-        prompt_tokens = number_or_zero(usage.prompt_token_count)
+    token_usage: types.GenerateContentResponseUsageMetadata | None = gemini_response.usage_metadata
+    prompt_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
+    if token_usage is not None:
+        prompt_tokens = number_or_zero(token_usage.prompt_token_count)
         # Phần prompt cố định Gemini tự nhớ (cache) thì không tính vào quota của nhà tổ chức
-        cached_tokens = number_or_zero(usage.cached_content_token_count)
+        cached_tokens = number_or_zero(token_usage.cached_content_token_count)
         # Token "suy nghĩ" của model Gemini cũng bị tính tiền như token trả lời
-        answer_tokens = number_or_zero(usage.candidates_token_count)
-        thinking_tokens = number_or_zero(usage.thoughts_token_count)
+        answer_tokens: int = number_or_zero(token_usage.candidates_token_count)
+        thinking_tokens: int = number_or_zero(token_usage.thoughts_token_count)
         output_tokens = answer_tokens + thinking_tokens
-    input_tokens = prompt_tokens - cached_tokens
+    input_tokens: int = prompt_tokens - cached_tokens
 
     # --- Bước 4: đọc câu trả lời rồi đóng gói thành SqlAnswer ---
-    answer_text = response.text
+    answer_text: str | None = gemini_response.text
     if answer_text is None:
         answer_text = ""
     if answer_text.strip() == "":
         # Rỗng khi bị bộ lọc an toàn của Google chặn
-        sql_answer = make_refuse_answer("Mình không thể trả lời câu hỏi này.")
+        sql_answer: SqlAnswer = make_refuse_answer("Mình không thể trả lời câu hỏi này.")
     else:
         try:
             # hàm thư viện json: đổi chuỗi JSON thành dict
-            answer_data = json.loads(answer_text)
+            answer_data: dict = json.loads(answer_text)
             sql_answer = make_sql_answer(answer_data)
         except json.JSONDecodeError:
             # Câu trả lời bị cắt giữa chừng (vượt LLM_MAX_TOKENS)
@@ -220,46 +245,74 @@ def ask_llm_for_sql(question: str, history_list: list[dict[str, str]], model_nam
     return sql_answer
 
 
-def ask_llm_for_answer(system_prompt, history_list, question, model_name, thinking_level):
+def ask_llm_for_answer(
+    system_prompt: str,
+    history_list: list[dict[str, str]],
+    question_text: str,
+    model_name: str,
+    thinking_level: str,
+) -> dict:
     # Trợ lý hỏi đáp (khách hàng, nhân viên, admin): Gemini trả lời bằng chữ, dựa trên
     # dữ liệu server gửi kèm trong question. Không viết SQL, không có JSON schema.
     # Trả về: {"text": câu trả lời ("" nếu lỗi / bị chặn), "input_tokens": số, "output_tokens": số}
-    content_list = []
+    content_list: list[types.Content] = []
+    old_message: dict[str, str]
     for old_message in history_list:
-        role = "user"
+        role_name: str = "user"
         if old_message["role"] == "assistant":
-            role = "model"
+            role_name = "model"
         content_list.append(
-            types.Content(role=role, parts=[types.Part(text=old_message["content"])])
+            types.Content(
+                role=role_name,
+                parts=[types.Part(text=old_message["content"])],
+            )
         )
-    content_list.append(types.Content(role="user", parts=[types.Part(text=question)]))
+    content_list.append(
+        types.Content(
+            role="user",
+            parts=[types.Part(text=question_text)],
+        )
+    )
 
     try:
-        response = get_gemini_client().models.generate_content(
+        gemini_response: (
+            types.GenerateContentResponse
+        ) = get_gemini_client().models.generate_content(
             model=model_name,
             contents=content_list,
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 max_output_tokens=LLM_MAX_TOKENS,
                 temperature=0.3,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                # ("low" -> types.ThinkingLevel.LOW)
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel(thinking_level.upper())
+                ),
             ),
         )
     except Exception as error:
         print("Lỗi khi gọi Gemini (trợ lý):", error)
-        return {"text": "", "input_tokens": 0, "output_tokens": 0}
+        return {
+            "text": "",
+            "input_tokens": 0,
+            "output_tokens": 0,
+        }
 
-    usage = response.usage_metadata
-    input_tokens = 0
-    output_tokens = 0
-    if usage is not None:
-        prompt_tokens = number_or_zero(usage.prompt_token_count)
-        cached_tokens = number_or_zero(usage.cached_content_token_count)
+    token_usage: types.GenerateContentResponseUsageMetadata | None = gemini_response.usage_metadata
+    input_tokens: int = 0
+    output_tokens: int = 0
+    if token_usage is not None:
+        prompt_tokens: int = number_or_zero(token_usage.prompt_token_count)
+        cached_tokens: int = number_or_zero(token_usage.cached_content_token_count)
         input_tokens = prompt_tokens - cached_tokens
-        answer_tokens = number_or_zero(usage.candidates_token_count)
-        thinking_tokens = number_or_zero(usage.thoughts_token_count)
+        answer_tokens: int = number_or_zero(token_usage.candidates_token_count)
+        thinking_tokens: int = number_or_zero(token_usage.thoughts_token_count)
         output_tokens = answer_tokens + thinking_tokens
-    text = response.text
-    if text is None:
-        text = ""
-    return {"text": text.strip(), "input_tokens": input_tokens, "output_tokens": output_tokens}
+    reply_text: str | None = gemini_response.text
+    if reply_text is None:
+        reply_text = ""
+    return {
+        "text": reply_text.strip(),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }

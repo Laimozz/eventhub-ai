@@ -27,15 +27,15 @@ os.environ["LOG_DATA_FOLDER"] = os.path.join(EVALUATION_FOLDER, "run_data")
 # từ file: ai_service/config.py - tạo thư mục dữ liệu
 from config import make_folders
 
-# từ file: ai_service/repositories/event_repository.py - nội dung tất cả sự kiện (chỉ đọc)
-from repositories.event_repository import get_all_event_texts
+# từ file: ai_service/repositories/recommendation_event_repository.py - nội dung tất cả sự kiện (chỉ đọc)
+from repositories.recommendation_event_repository import get_all_event_texts
 
 # từ file: ai_service/services/vector_sync_service.py - tạo vector cho tất cả sự kiện
 from services.vector_sync_service import create_all_event_vectors
 
 # từ file: ai_service/ai/... - đổi câu tìm thành vector, tìm trong kho vector (đúng hàm của dịch vụ)
 from ai.gemini_embedding import convert_query_to_vector
-from ai.vector_store import find_nearest_events, find_similar_events
+from ai.event_vector_store import find_nearest_events, find_similar_events
 
 TOP_N = 10
 

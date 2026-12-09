@@ -6,8 +6,8 @@
 # từ file: repositories/base_db.py - hàm chạy SQL dùng chung, giờ UTC
 from repositories.base_db import run_query, run_update, NOW_UTC
 
-# từ file: schemas/recommend_schema.py - sự kiện để hiển thị trên card, sự kiện kèm điểm
-from schemas.recommend_schema import EventItem, EventMatch
+# từ file: models/event_model.py - sự kiện để hiển thị trên card, sự kiện kèm điểm
+from models.event_model import EventItem, EventMatch
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Chỉ gợi ý sự kiện có trạng thái này (và giờ kết thúc phải sau bây giờ)
@@ -68,10 +68,23 @@ def get_not_ended_events_by_ids(event_id_list: list[int]) -> list[EventItem]:
     # --- Bước 1: mỗi dòng đóng gói thành 1 EventItem, đưa vào dict để tìm theo id ---
     event_by_id = {}
     for row in run_query(sql, params):
-        event_data = dict(row)
-        # Giá kiểu Decimal không trả JSON được, đổi sang float
-        event_data["startingPrice"] = float(event_data["startingPrice"])
-        event_by_id[event_data["id"]] = EventItem(**event_data)
+        event_item = EventItem(
+            id=row["id"],
+            name=row["name"],
+            description=row["description"],
+            thumbnailImageUrl=row["thumbnailImageUrl"],
+            bannerImageUrl=row["bannerImageUrl"],
+            startTime=row["startTime"],
+            endTime=row["endTime"],
+            city=row["city"],
+            address=row["address"],
+            categoryName=row["categoryName"],
+            # Giá kiểu Decimal không trả JSON được, đổi sang float
+            startingPrice=float(row["startingPrice"]),
+            status=row["status"],
+            salesStatus=row["salesStatus"],
+        )
+        event_by_id[event_item.id] = event_item
 
     # --- Bước 2: xếp lại theo đúng thứ tự ban đầu
     # (sự kiện đã kết thúc không có trong dict nên tự bị bỏ) ---

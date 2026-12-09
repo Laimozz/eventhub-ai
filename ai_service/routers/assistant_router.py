@@ -14,9 +14,6 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
-# thư viện: pydantic - khuôn dữ liệu nhận vào
-from pydantic import BaseModel
-
 # từ file: routers/dependencies.py - lấy (user_id, role) từ JWT
 from routers.dependencies import get_current_user_and_role
 
@@ -29,12 +26,10 @@ from services import assistant_service
 # từ file: repositories/assistant_repository.py - danh sách cuộc trò chuyện của trợ lý
 from repositories import assistant_repository
 
+# từ file: dto/assistant_dto.py - câu hỏi gửi trợ lý AI
+from dto.assistant_dto import AssistantChatInput
+
 router = APIRouter(prefix="/assistant")
-
-
-class AssistantChatInput(BaseModel):
-    message: str
-    conversationId: int | None = None
 
 
 def error_response(status_code, message):

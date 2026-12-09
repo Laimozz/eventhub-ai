@@ -44,7 +44,10 @@ EVENT_SYNC_MAX_PER_ROUND = 200
 
 def update_event_vectors(event_row_list):
     # Đổi nội dung nhiều sự kiện thành vector (1 lần gọi Gemini cho cả nhóm) và lưu vào kho vector
-    text_list = [make_event_text(event_row) for event_row in event_row_list]
+    text_list = []
+    for event_row in event_row_list:
+        event_text = make_event_text(event_row)
+        text_list.append(event_text)
     vector_list = convert_events_to_vectors(text_list)
     for index in range(len(event_row_list)):
         set_event_vector(event_row_list[index]["id"], vector_list[index])

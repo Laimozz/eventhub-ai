@@ -1,5 +1,7 @@
-# Tầng SQL của chatbot AI cho nhà tổ chức: chạy SQL do AI viết,
-# cuộc trò chuyện, tin nhắn, quota token, log câu hỏi.
+# OrganizerChatRepository: tầng SQL của chatbot AI cho nhà tổ chức.
+# Mỗi hàm đọc / ghi DB rồi đóng gói kết quả thành 1 lớp thực thể (models/chat_model.py):
+#   get_token_quota -> ChatQuota, create_conversation / get_conversation -> ConversationItem,
+#   get_messages_before -> list MessageItem, run_llm_sql -> SqlResult, save_answer -> MessageItem
 # Nghiệp vụ ở services/chat_service.py, controller ở routers/chat_router.py.
 
 # thư viện: psycopg2 - kết nối PostgreSQL
@@ -22,8 +24,8 @@ from repositories.base_db import run_query, run_update, run_insert, run_insert_r
 # từ file: ai/sql_guard.py - chỉ cho phép 1 câu SELECT
 from ai.sql_guard import check_sql_is_select
 
-# từ file: schemas/chat_schema.py - các lớp thực thể của chatbot
-from schemas.chat_schema import (
+# từ file: models/chat_model.py - các lớp thực thể của chatbot
+from models.chat_model import (
     ChatQuota,
     ConversationItem,
     MessageItem,
@@ -107,7 +109,9 @@ def create_conversation(organizer_id, title):
     RETURNING id, title, created_at, updated_at
     """
     row = run_insert_row(sql, {"organizer_id": organizer_id, "title": title})
-    return ConversationItem(**row)
+    return ConversationItem(
+        id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
+    )
 
 
 def get_conversation(conversation_id, organizer_id):
@@ -122,7 +126,10 @@ def get_conversation(conversation_id, organizer_id):
     row_list = run_query(sql, params)
     if len(row_list) == 0:
         return None
-    return ConversationItem(**row_list[0])
+    row = row_list[0]
+    return ConversationItem(
+        id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
+    )
 
 
 def get_conversations(organizer_id, limit):
@@ -137,7 +144,10 @@ def get_conversations(organizer_id, limit):
     """
     conversation_list = []
     for row in run_query(sql, {"organizer_id": organizer_id, "limit": limit}):
-        conversation_list.append(ConversationItem(**row))
+        conversation = ConversationItem(
+            id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
+        )
+        conversation_list.append(conversation)
     return conversation_list
 
 
@@ -156,7 +166,9 @@ def save_message(conversation_id, role, content):
     WHERE id = %(conversation_id)s
     """
     run_update(update_sql, {"conversation_id": conversation_id})
-    return MessageItem(**row)
+    return MessageItem(
+        id=row["id"], role=row["role"], content=row["content"], created_at=row["created_at"]
+    )
 
 
 def get_messages_before(conversation_id, before_id, limit):
@@ -183,21 +195,23 @@ def get_messages_before(conversation_id, before_id, limit):
     # Tin nhắn chỉ có chữ thì answer = None
     message_list = []
     for row in row_list:
-        content = row["content"] or ""
+        content = row["content"]
+        if content is None:
+            content = ""
         answer = None
         if row["role"] == "assistant" and content.startswith("{"):
             try:
-                data = json.loads(content)
-                content = data["message"]
+                saved_data = json.loads(content)
+                content = saved_data["message"]
                 answer = SavedAnswer(
-                    type=data["type"],
-                    sql=data["sql"],
-                    rows=data["rows"],
-                    view=data.get("view", "table"),
-                    title_column=data.get("title_column", ""),
-                    image_column=data.get("image_column", ""),
-                    follow_up=data.get("follow_up", ""),
-                    suggestions=data.get("suggestions", []),
+                    type=saved_data["type"],
+                    sql=saved_data["sql"],
+                    rows=saved_data["rows"],
+                    view=saved_data.get("view", "table"),
+                    title_column=saved_data.get("title_column", ""),
+                    image_column=saved_data.get("image_column", ""),
+                    follow_up=saved_data.get("follow_up", ""),
+                    suggestions=saved_data.get("suggestions", []),
                 )
             except (ValueError, KeyError):
                 pass
@@ -277,13 +291,17 @@ def to_json_value(value):
 
 
 def save_answer(organizer_id, question, sql_answer, sql_result, chat_response, model_name):
-    # Lưu kết quả 1 câu hỏi của nhà tổ chức (POST /chat). Trả về: MessageItem (câu trả lời đã lưu)
+    # Lưu kết quả 1 câu hỏi của nhà tổ chức (POST /chat): câu hỏi, câu trả lời, số token, nhật ký.
+    # Trả về: MessageItem (câu trả lời đã lưu)
     conversation_id = chat_response.conversation_id
 
-    # --- Bước 1: số token Gemini đã dùng (trừ vào hạn mức tháng) ---
+    # --- Bước 1: câu hỏi của nhà tổ chức vào lịch sử chat ---
+    save_message(conversation_id, "user", question)
+
+    # --- Bước 2: số token Gemini đã dùng (trừ vào hạn mức tháng) ---
     add_usage(organizer_id, conversation_id, sql_answer.input_tokens, sql_answer.output_tokens)
 
-    # --- Bước 2: nhật ký câu hỏi (ai_query_logs), để xem lại câu nào AI làm sai ---
+    # --- Bước 3: nhật ký câu hỏi (ai_query_logs), để xem lại câu nào AI làm sai ---
     log_sql = f"""
     INSERT INTO ai_query_logs (users_id, ai_conversations_id, question, answer_type,
                                sql_text, status, row_count, error_text, model_name, created_at)
@@ -306,7 +324,7 @@ def save_answer(organizer_id, question, sql_answer, sql_result, chat_response, m
         },
     )
 
-    # --- Bước 3: câu trả lời vào lịch sử chat dạng JSON (câu chữ, SQL, bảng kết quả, cách hiện),
+    # --- Bước 4: câu trả lời vào lịch sử chat dạng JSON (câu chữ, SQL, bảng kết quả, cách hiện),
     #     để mở lại cuộc trò chuyện vẫn thấy như lúc hỏi (không chạy lại SQL) ---
     saved_content = chat_response.model_dump(exclude={"conversation_id"})
     content_text = json.dumps(saved_content, ensure_ascii=False, default=to_json_value)

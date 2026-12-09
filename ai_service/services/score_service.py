@@ -14,20 +14,19 @@
 #   Giảm theo ngày    : điểm bây giờ = điểm cũ * 0.5 ^ (số ngày đã qua / DAYS_TO_HALF_SCORE)
 #
 # Ai gọi hàm nào:
-#   API gợi ý (services/recommend_service.py) : get_user_scores
 #   worker (workers/worker.py)                : read_many_user_scores -> update_user_with_logs
 #                                               -> save_many_user_scores
 #
 # Cấu trúc dữ liệu:
-#   log đầu vào      : schemas/log_schema.py   (ActionLog, ShowLog)
-#   điểm 1 user      : schemas/score_schema.py (UserScoreData, UserEventScore, SessionData)
+#   log đầu vào      : models/log_model.py   (ActionLog, ShowLog)
+#   điểm 1 user      : models/score_model.py (UserScoreData, UserEventScore, SessionData)
 #   đọc / ghi DB     : repositories/score_repository.py
 
-# từ file: schemas/log_schema.py - cấu trúc 1 log (hành động, phiên gợi ý)
-from schemas.log_schema import ActionLog, ShowLog
+# từ file: models/log_model.py - cấu trúc 1 log (hành động, phiên gợi ý)
+from models.log_model import ActionLog, ShowLog
 
-# từ file: schemas/score_schema.py - cấu trúc điểm của user
-from schemas.score_schema import UserScoreData, UserEventScore, SessionData
+# từ file: models/score_model.py - cấu trúc điểm của user
+from models.score_model import UserScoreData, UserEventScore, SessionData
 
 # từ file: repositories/score_repository.py - tạo bảng, đọc / ghi điểm của nhiều user
 from repositories.score_repository import (
@@ -152,23 +151,6 @@ def add_score(user_data: UserScoreData, event_id: int, score: float, now_time: f
 
 
 # ================= API GỢI Ý ĐỌC ĐIỂM =================
-
-
-def get_user_scores(user_id: int, now_time: float) -> list[UserEventScore]:
-    # Điểm yêu thích của 1 user để API gợi ý dùng (mục "Gợi ý cho bạn")
-    # Nhận: user_id, thời điểm hiện tại
-    # Trả về: list UserEventScore, điểm (value) đã giảm theo ngày tới now_time, điểm cao đứng trước
-    user_data = read_user_score_data_list([user_id])[user_id]
-    score_list = []
-    for event_key in user_data["scores"]:
-        event_score = user_data["scores"][event_key]
-        score_now = reduce_score_by_time(event_score["value"], event_score["time"], now_time)
-        # Chép điểm sang UserEventScore mới, điểm tính tới bây giờ (không sửa dữ liệu gốc)
-        score_list.append(
-            UserEventScore(event_score, event_id=int(event_key), value=score_now, time=now_time)
-        )
-    score_list.sort(key=lambda event_score: event_score["value"], reverse=True)
-    return score_list
 
 
 # ================= WORKER TÍNH ĐIỂM TỪ LOG =================

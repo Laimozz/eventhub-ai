@@ -53,11 +53,13 @@ def read_token(request):
     # đo trên máy 8 nhân, cách khai báo tham số tốn thêm khoảng 55 micro giây mỗi request,
     # đủ làm POST /log quá tải ở 1500 log/giây
     cookie_token = request.cookies.get(ACCESS_TOKEN_COOKIE_NAME)
-    if cookie_token is not None and cookie_token != "":
-        return cookie_token
+    if cookie_token is not None:
+        if cookie_token != "":
+            return cookie_token
     authorization = request.headers.get("authorization")
-    if authorization is not None and authorization.startswith("Bearer "):
-        return authorization[len("Bearer ") :]
+    if authorization is not None:
+        if authorization.startswith("Bearer "):
+            return authorization[len("Bearer ") :]
     return ""
 
 

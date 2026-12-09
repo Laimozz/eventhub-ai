@@ -7,7 +7,7 @@
 #
 # Dùng TypedDict (không dùng class Pydantic như schema của API):
 #   - Dữ liệu đã được kiểm tra ở cửa vào API
-#     (ViewLogInput, BackendLogInput trong recommend_schema.py),
+#     (ViewLogInput, BackendLogInput trong dto/recommend_dto.py),
 #     ở đây chỉ cần khai báo rõ log có những trường nào, không cần kiểm tra lại.
 #   - TypedDict vẫn là dict, ghi ra JSON và đọc lại được ngay, không phải đổi qua lại.
 #   - Gần như không tốn thời gian: đo trên máy 8 nhân, tạo 1 log bằng TypedDict mất 0,8 micro giây,

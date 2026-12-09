@@ -4,7 +4,7 @@
 # tìm gần nhất bằng 1 phép nhân ma trận mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng.
 #
 # 2 hàm tìm, đều trả về danh sách EventMatch (sự kiện + điểm giống), giống nhất trước:
-#   find_nearest_events  : sự kiện gần 1 vector (vector câu tìm kiếm)       -> nguồn "search"
+#   find_nearest_events  : sự kiện gần 1 câu tìm kiếm (nhờ Gemini đổi câu thành vector) -> "search"
 #   find_similar_events  : sự kiện giống 1 nhóm sự kiện gốc (gợi ý cho bạn)  -> nguồn "similar"
 # Các hàm còn lại: set_event_vector, remove_event_vector, count_vectors, load_store, save_store
 
@@ -18,8 +18,11 @@ import os
 # từ file: config.py - thư mục vector
 from config import VECTOR_FOLDER
 
-# từ file: schemas/recommend_schema.py - 1 sự kiện kèm điểm giống
-from schemas.recommend_schema import EventMatch
+# từ file: ai/gemini_embedding.py - đổi câu tìm kiếm thành vector
+from ai.gemini_embedding import convert_query_to_vector
+
+# từ file: models/event_model.py - 1 sự kiện kèm điểm giống
+from models.event_model import EventMatch
 
 # ====== Hằng số chỉ dùng trong file này ======
 VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
@@ -36,8 +39,12 @@ def get_matrix():
     # Ghép các vector thành ma trận (mỗi hàng 1 sự kiện). Phải gọi trong store_lock
     global matrix_cache
     if matrix_cache is None:
-        id_list = list(vector_by_id.keys())
-        matrix = numpy.array([vector_by_id[event_id] for event_id in id_list], dtype=numpy.float32)
+        id_list = []
+        vector_list = []
+        for event_id in vector_by_id:
+            id_list.append(event_id)
+            vector_list.append(vector_by_id[event_id])
+        matrix = numpy.array(vector_list, dtype=numpy.float32)
         matrix_cache = [id_list, matrix]
     return matrix_cache
 
@@ -64,21 +71,37 @@ def count_vectors():
         return len(vector_by_id)
 
 
-def find_nearest_events(query_vector: numpy.ndarray, top_n: int) -> list[EventMatch]:
-    # top_n sự kiện có vector gần vector câu tìm kiếm nhất.
-    # Trả về: list EventMatch, điểm = độ giống cosine, gần nhất trước
+def find_nearest_events(query_text: str, top_n: int) -> list[EventMatch]:
+    # top_n sự kiện có vector gần câu tìm kiếm nhất.
+    # Trả về: list EventMatch, điểm = độ giống cosine, gần nhất trước.
+    # Gọi Gemini lỗi (mất mạng, hết lượt) thì trả về danh sách rỗng
+
+    # --- Bước 1: nhờ Gemini đổi câu tìm kiếm thành vector ---
+    try:
+        query_vector = convert_query_to_vector(query_text)
+    except Exception as error:
+        print("Tìm kiếm lỗi khi gọi Gemini embedding:", error)
+        return []
+
+    # --- Bước 2: so với vector của mọi sự kiện ---
     with store_lock:
         if len(vector_by_id) == 0:
             return []
         id_list, matrix = get_matrix()
 
     # vector đã chuẩn hóa độ dài 1 nên tích vô hướng chính là độ giống cosine
+    # (matrix @ vector: nhân ma trận, ra độ giống của từng sự kiện)
     score_array = matrix @ query_vector
+    # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
+    position_list = numpy.argsort(-score_array)
     match_list = []
-    for position in numpy.argsort(-score_array)[:top_n]:
-        match_list.append(
-            EventMatch(event_id=id_list[position], score=float(score_array[position]), source="search")
+    for position in position_list:
+        if len(match_list) >= top_n:
+            break
+        nearest_match = EventMatch(
+            event_id=id_list[position], score=float(score_array[position]), source="search"
         )
+        match_list.append(nearest_match)
     return match_list
 
 
@@ -99,17 +122,23 @@ def find_similar_events(seed_event_id_list: list[int], weight_list: list[float])
         id_list, matrix = get_matrix()
 
     # Nhân ma trận 1 lần: hàng i, cột j = cosine(sự kiện i, gốc j), rồi lấy trung bình có trọng số
-    similarity_matrix = matrix @ numpy.array(seed_vector_list, dtype=numpy.float32).T
+    # (seed_matrix.T: xoay ma trận gốc để mỗi cột là 1 sự kiện gốc)
+    seed_matrix = numpy.array(seed_vector_list, dtype=numpy.float32)
+    similarity_matrix = matrix @ seed_matrix.T
     weight_array = numpy.array(seed_weight_list, dtype=numpy.float32)
-    score_array = similarity_matrix @ weight_array / weight_array.sum()
+    total_weight = weight_array.sum()
+    score_array = similarity_matrix @ weight_array / total_weight
+    # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
+    position_list = numpy.argsort(-score_array)
     match_list = []
-    for position in numpy.argsort(-score_array):
-        if id_list[position] not in seed_event_id_list:
-            match_list.append(
-                EventMatch(
-                    event_id=id_list[position], score=float(score_array[position]), source="similar"
-                )
-            )
+    for position in position_list:
+        event_id = id_list[position]
+        if event_id in seed_event_id_list:
+            continue
+        similar_match = EventMatch(
+            event_id=event_id, score=float(score_array[position]), source="similar"
+        )
+        match_list.append(similar_match)
     return match_list
 
 
@@ -117,13 +146,18 @@ def load_store():
     # Đọc file vector. Trả về True nếu đọc được và đúng phiên bản, False nếu cần tạo lại từ đầu
     if os.path.exists(VECTOR_FILE) == False:
         return False
-    data = numpy.load(VECTOR_FILE, allow_pickle=False)
-    if "version" not in data.files or str(data["version"]) != VECTOR_VERSION:
+    saved_file = numpy.load(VECTOR_FILE, allow_pickle=False)
+    file_is_old = False
+    if "version" not in saved_file.files:
+        file_is_old = True
+    elif str(saved_file["version"]) != VECTOR_VERSION:
+        file_is_old = True
+    if file_is_old:
         print("File vector được tạo bằng model hoặc cách ghép chữ khác, sẽ tạo lại toàn bộ vector")
         return False
-    id_list = data["id_list"].tolist()
+    id_list = saved_file["id_list"].tolist()
     for row_number in range(len(id_list)):
-        set_event_vector(id_list[row_number], data["vectors"][row_number])
+        set_event_vector(id_list[row_number], saved_file["vectors"][row_number])
     return True
 
 

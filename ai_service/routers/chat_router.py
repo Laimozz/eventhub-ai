@@ -1,6 +1,6 @@
 # Controller của chatbot AI cho nhà tổ chức.
 # Chỉ kiểm tra quyền và đầu vào rồi gọi services/chat_service.py.
-# Khuôn dữ liệu vào/ra ở schemas/chat_schema.py.
+# Khuôn dữ liệu vào/ra (DTO) ở dto/chat_dto.py, lớp thực thể ở models/chat_model.py.
 #
 # Luồng: frontend -> backend Spring (kiểm tra JWT, phiên đăng nhập,
 # role ORGANIZER) -> AI service. Backend gửi kèm 2 header:
@@ -17,14 +17,16 @@ from routers.dependencies import get_current_organizer
 # từ file: config.py - model LLM, độ dài câu hỏi tối đa
 from config import LLM_DEFAULT_MODEL, CHAT_MAX_QUESTION_LENGTH
 
-# từ file: schemas/chat_schema.py - khuôn dữ liệu vào/ra
-from schemas.chat_schema import (
+# từ file: dto/chat_dto.py - khuôn dữ liệu vào/ra của API
+from dto.chat_dto import (
     ChatInput,
     ChatResponse,
     MessagePageResponse,
     ConversationListResponse,
-    ChatQuota,
 )
+
+# từ file: models/chat_model.py - hạn mức token (lớp thực thể, trả thẳng cho frontend)
+from models.chat_model import ChatQuota
 
 # từ file: services/chat_service.py - nghiệp vụ chatbot AI cho nhà tổ chức
 from services.chat_service import (
@@ -62,7 +64,8 @@ def chat(chat_input: ChatInput, organizer_id: int = Depends(get_current_organize
 @router.get("/chat/conversations", response_model=ConversationListResponse)
 def chat_conversations(organizer_id: int = Depends(get_current_organizer)):
     # Danh sách cuộc trò chuyện (cột bên trái màn hình chat)
-    return {"conversation_list": get_conversations(organizer_id, CHAT_PAGE_SIZE)}
+    conversation_list = get_conversations(organizer_id, CHAT_PAGE_SIZE)
+    return ConversationListResponse(conversation_list=conversation_list)
 
 
 @router.get("/chat/quota", response_model=ChatQuota)

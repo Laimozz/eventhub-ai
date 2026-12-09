@@ -42,9 +42,9 @@ from config import (
     FEED_CLOSE_GRACE_SECONDS,
 )
 
-# từ file: schemas/log_schema.py, schemas/score_schema.py - cấu trúc 1 log, cấu trúc điểm user
-from schemas.log_schema import ActionLog, ShowLog
-from schemas.score_schema import UserScoreData
+# từ file: models/log_model.py, models/score_model.py - cấu trúc 1 log, cấu trúc điểm user
+from models.log_model import ActionLog, ShowLog
+from models.score_model import UserScoreData
 
 # từ file: services/score_service.py - tính điểm từ log, giảm điểm theo ngày, điểm 1 lần xem
 from services.score_service import (

@@ -38,14 +38,14 @@ from routers import chat_router
 from routers import assistant_router
 
 # từ file: services/recommend_service.py - tìm kiếm bằng chữ (dùng để chạy thử lúc bật app)
-from services.recommend_service import get_events_by_text
+from services.recommend_service import search_events
 
 
 def warm_up_search():
     # Tìm thử 1 câu lúc bật app: tạo sẵn kết nối Gemini, vector sự kiện còn thiếu, bể kết nối DB.
     # Không có bước này thì người đầu tiên gõ tìm kiếm phải đợi khoảng 5 giây
     try:
-        get_events_by_text("sự kiện", 1)
+        search_events(0, "sự kiện", 1)
         print("Tìm kiếm (Gemini embedding) đã sẵn sàng")
     except Exception as error:
         print(f"Chạy thử tìm kiếm lỗi: {error}")

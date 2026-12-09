@@ -16,8 +16,8 @@ import os
 from config import LLM_THINKING_LEVEL
 
 
-# từ file: schemas/chat_schema.py - câu trả lời của Gemini
-from schemas.chat_schema import SqlAnswer
+# từ file: models/chat_model.py - câu trả lời của Gemini
+from models.chat_model import SqlAnswer
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)
@@ -95,19 +95,44 @@ def get_system_prompt():
 
 
 def make_refuse_answer(message):
-    # Câu trả lời "từ chối" dựng sẵn, dùng khi Gemini lỗi, bị chặn hoặc không trả về gì
-    return {
-        "type": "refuse",
-        "sql": "",
-        "clarify_question": "",
-        "refuse_reason": "unsafe",
-        "message": message,
-        "view": "none",
-        "title_column": "",
-        "image_column": "",
-        "follow_up": "",
-        "suggestions": [],
-    }
+    # Câu trả lời "từ chối" dựng sẵn, dùng khi Gemini lỗi, bị chặn hoặc không trả về gì.
+    # Trả về: SqlAnswer
+    return SqlAnswer(
+        type="refuse",
+        sql="",
+        clarify_question="",
+        refuse_reason="unsafe",
+        message=message,
+        view="none",
+        title_column="",
+        image_column="",
+        follow_up="",
+        suggestions=[],
+    )
+
+
+def make_sql_answer(answer_data):
+    # Đóng gói dict JSON Gemini trả về thành SqlAnswer.
+    # JSON thiếu trường thì báo lỗi KeyError (nơi gọi sẽ đổi thành câu từ chối)
+    return SqlAnswer(
+        type=answer_data["type"],
+        sql=answer_data["sql"],
+        clarify_question=answer_data["clarify_question"],
+        refuse_reason=answer_data["refuse_reason"],
+        message=answer_data["message"],
+        view=answer_data["view"],
+        title_column=answer_data["title_column"],
+        image_column=answer_data["image_column"],
+        follow_up=answer_data["follow_up"],
+        suggestions=answer_data["suggestions"],
+    )
+
+
+def number_or_zero(value):
+    # Gemini có lúc để trống (None) số token: coi như 0
+    if value is None:
+        return 0
+    return value
 
 
 def ask_llm_for_sql(question, history_list, model_name):
@@ -150,7 +175,7 @@ def ask_llm_for_sql(question, history_list, model_name):
     except Exception as error:
         # Lỗi mạng, sai key, hết hạn mức của Google: không làm sập API, báo lại cho nhà tổ chức
         print("Lỗi khi gọi Gemini:", error)
-        return SqlAnswer(**make_refuse_answer("Hệ thống AI đang bận, bạn thử lại sau nhé."))
+        return make_refuse_answer("Hệ thống AI đang bận, bạn thử lại sau nhé.")
 
     # --- Bước 3: số token đã dùng (để trừ quota) ---
     usage = response.usage_metadata
@@ -158,31 +183,38 @@ def ask_llm_for_sql(question, history_list, model_name):
     cached_tokens = 0
     output_tokens = 0
     if usage is not None:
-        prompt_tokens = usage.prompt_token_count or 0
+        prompt_tokens = number_or_zero(usage.prompt_token_count)
         # Phần prompt cố định Gemini tự nhớ (cache) thì không tính vào quota của nhà tổ chức
-        cached_tokens = usage.cached_content_token_count or 0
-        # Token "suy nghĩ" của model Gemini 2.5 cũng bị tính tiền như token trả lời
-        output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+        cached_tokens = number_or_zero(usage.cached_content_token_count)
+        # Token "suy nghĩ" của model Gemini cũng bị tính tiền như token trả lời
+        answer_tokens = number_or_zero(usage.candidates_token_count)
+        thinking_tokens = number_or_zero(usage.thoughts_token_count)
+        output_tokens = answer_tokens + thinking_tokens
     input_tokens = prompt_tokens - cached_tokens
 
-    # --- Bước 4: đọc câu trả lời. Rỗng khi bị bộ lọc an toàn của Google chặn ---
+    # --- Bước 4: đọc câu trả lời rồi đóng gói thành SqlAnswer ---
     answer_text = response.text
-    if answer_text is None or answer_text.strip() == "":
-        answer = make_refuse_answer("Mình không thể trả lời câu hỏi này.")
+    if answer_text is None:
+        answer_text = ""
+    if answer_text.strip() == "":
+        # Rỗng khi bị bộ lọc an toàn của Google chặn
+        sql_answer = make_refuse_answer("Mình không thể trả lời câu hỏi này.")
     else:
         try:
             # hàm thư viện json: đổi chuỗi JSON thành dict
-            answer = json.loads(answer_text)
+            answer_data = json.loads(answer_text)
+            sql_answer = make_sql_answer(answer_data)
         except json.JSONDecodeError:
             # Câu trả lời bị cắt giữa chừng (vượt LLM_MAX_TOKENS)
-            answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi ngắn gọn hơn nhé.")
+            sql_answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi ngắn gọn hơn nhé.")
+        except (KeyError, TypeError, ValueError):
+            # JSON thiếu trường hoặc sai kiểu
+            sql_answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi cách khác nhé.")
 
-    # --- Bước 5: đóng gói thành SqlAnswer (JSON thiếu trường thì coi như từ chối) ---
-    try:
-        return SqlAnswer(**answer, input_tokens=input_tokens, output_tokens=output_tokens)
-    except ValueError:
-        refuse_answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi cách khác nhé.")
-        return SqlAnswer(**refuse_answer, input_tokens=input_tokens, output_tokens=output_tokens)
+    # --- Bước 5: gắn số token đã dùng ---
+    sql_answer.input_tokens = input_tokens
+    sql_answer.output_tokens = output_tokens
+    return sql_answer
 
 
 def ask_llm_for_answer(system_prompt, history_list, question, model_name, thinking_level):
@@ -218,7 +250,13 @@ def ask_llm_for_answer(system_prompt, history_list, question, model_name, thinki
     input_tokens = 0
     output_tokens = 0
     if usage is not None:
-        input_tokens = (usage.prompt_token_count or 0) - (usage.cached_content_token_count or 0)
-        output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
-    text = response.text or ""
+        prompt_tokens = number_or_zero(usage.prompt_token_count)
+        cached_tokens = number_or_zero(usage.cached_content_token_count)
+        input_tokens = prompt_tokens - cached_tokens
+        answer_tokens = number_or_zero(usage.candidates_token_count)
+        thinking_tokens = number_or_zero(usage.thoughts_token_count)
+        output_tokens = answer_tokens + thinking_tokens
+    text = response.text
+    if text is None:
+        text = ""
     return {"text": text.strip(), "input_tokens": input_tokens, "output_tokens": output_tokens}

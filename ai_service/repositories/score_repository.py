@@ -1,8 +1,10 @@
-# Đọc / ghi điểm yêu thích của user trong PostgreSQL (tài khoản backend DB_CONFIG).
+# InteractionScoreRepository: đọc / ghi điểm yêu thích của user trong PostgreSQL
+# (tài khoản backend DB_CONFIG).
+#   - API gợi ý đọc điểm 1 user: get_user_event_scores -> list UserEventScore
 #   - Worker ghi: cứ SCORE_SAVE_SECONDS giây 1 lần, chỉ ghi dòng điểm đã thay đổi,
 #     gom tất cả vào 1 giao dịch.
 #   - API gợi ý chỉ đọc.
-# Bảng nào ứng với class nào: xem đầu file schemas/score_schema.py
+# Bảng nào ứng với class nào: xem đầu file models/score_model.py
 
 # thư viện chuẩn Python: json - đổi danh sách phiên gợi ý (dict) thành chuỗi JSON để lưu cột JSONB
 import json
@@ -19,8 +21,8 @@ from repositories.base_db import run_query, run_update
 # từ file: config.py - thông tin kết nối DB
 from config import DB_CONFIG
 
-# từ file: schemas/score_schema.py - cấu trúc điểm của user
-from schemas.score_schema import UserScoreData, UserEventScore
+# từ file: models/score_model.py - cấu trúc điểm của user
+from models.score_model import UserScoreData, UserEventScore
 
 # ====== Hằng số chỉ dùng trong file này ======
 SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dòng
@@ -46,6 +48,39 @@ CREATE TABLE IF NOT EXISTS user_score_states (
     sessions        JSONB       NOT NULL DEFAULT '{}'
 );
 """
+
+
+def make_user_event_score(row) -> UserEventScore:
+    # Đóng gói 1 dòng của bảng user_event_scores thành 1 UserEventScore.
+    # Cột nào NULL thì không đưa vào (giống lúc chưa có trường đó)
+    event_score = UserEventScore(
+        event_id=row["event_id"],
+        value=row["score_value"],
+        time=row["score_time"],
+        bought=row["bought"],
+    )
+    if row["bought_time"] is not None:
+        event_score["bought_time"] = row["bought_time"]
+    if row["view_window_start"] is not None:
+        event_score["view_window_start"] = row["view_window_start"]
+        event_score["view_window_best"] = row["view_window_best"]
+    return event_score
+
+
+def get_user_event_scores(user_id: int) -> list[UserEventScore]:
+    # Điểm yêu thích của 1 user với từng sự kiện (API gợi ý dùng).
+    # Trả về: list UserEventScore (điểm đúng như đã lưu, chưa giảm theo ngày)
+    score_sql = """
+        SELECT user_id, event_id, score_value, score_time, bought,
+               bought_time, view_window_start, view_window_best
+        FROM user_event_scores
+        WHERE user_id = %s
+    """
+    score_list = []
+    for row in run_query(score_sql, (user_id,)):
+        event_score = make_user_event_score(row)
+        score_list.append(event_score)
+    return score_list
 
 
 def create_score_tables() -> None:
@@ -88,17 +123,7 @@ def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreDat
         WHERE user_id = ANY(%s)
     """
     for row in run_query(score_sql, (user_id_list,)):
-        event_score = UserEventScore(
-            event_id=row["event_id"],
-            value=row["score_value"],
-            time=row["score_time"],
-            bought=row["bought"],
-        )
-        if row["bought_time"] is not None:
-            event_score["bought_time"] = row["bought_time"]
-        if row["view_window_start"] is not None:
-            event_score["view_window_start"] = row["view_window_start"]
-            event_score["view_window_best"] = row["view_window_best"]
+        event_score = make_user_event_score(row)
         user_data_by_id[row["user_id"]]["scores"][str(row["event_id"])] = event_score
 
     return user_data_by_id

@@ -42,16 +42,16 @@ from config import make_folders
 # - tạo vector cho tất cả sự kiện (không đụng hộp thư trong DB)
 from services.vector_sync_service import create_all_event_vectors
 
-# từ file: ai_service/services/score_service.py
-# - áp dụng log vào điểm, giảm điểm theo ngày; cả module để thay hàm đọc điểm khi test
-from services.score_service import update_user_with_logs, reduce_score_by_time
-import services.score_service as score_service
+# từ file: ai_service/services/score_service.py - áp dụng log vào điểm, giảm điểm theo ngày
+from services.score_service import update_user_with_logs, reduce_score_by_time, SCORE_REMOVE_BELOW
 
-# từ file: ai_service/schemas/score_schema.py - cấu trúc điểm của user
-from schemas.score_schema import UserScoreData
+# từ file: ai_service/models/score_model.py - cấu trúc điểm của user
+from models.score_model import UserScoreData
 
-# từ file: ai_service/services/recommend_service.py - mục "Gợi ý cho bạn"
+# từ file: ai_service/services/recommend_service.py - mục "Gợi ý cho bạn";
+# cả module để thay hàm đọc điểm khi test
 from services.recommend_service import get_feed_page
+import services.recommend_service as recommend_service
 
 # từ file: ai_service/repositories/base_db.py - đọc thể loại và trạng thái của sự kiện
 from repositories.base_db import run_query, NOW_UTC
@@ -63,17 +63,20 @@ NOW_TIME = time.time()
 test_score_by_user = {}
 
 
-def read_test_user_scores(user_id_list):
-    # Thay cho hàm đọc điểm từ DB: lấy điểm của user giả trên RAM
-    user_data_by_id = {}
-    for user_id in user_id_list:
-        user_data_by_id[user_id] = test_score_by_user[user_id]
-    return user_data_by_id
+def read_test_user_scores(user_id):
+    # Thay cho hàm đọc điểm từ DB: lấy điểm của user giả trên RAM (list UserEventScore)
+    score_list = []
+    user_data = test_score_by_user[user_id]
+    for event_key in user_data["scores"]:
+        event_score = dict(user_data["scores"][event_key])
+        event_score["event_id"] = int(event_key)
+        score_list.append(event_score)
+    return score_list
 
 
-# API gợi ý đọc điểm qua score_service.read_user_score_data_list (tầng SQL),
+# API gợi ý đọc điểm qua get_user_event_scores (tầng SQL),
 # thay hàm này để không phải ghi điểm giả vào DB thật
-score_service.read_user_score_data_list = read_test_user_scores
+recommend_service.get_user_event_scores = read_test_user_scores
 
 
 def view(event_id, view_seconds, seconds_ago):
@@ -194,14 +197,17 @@ def main():
         for event_key in list(user_data["scores"]):
             event_score = user_data["scores"][event_key]
             score_now = reduce_score_by_time(event_score["value"], event_score["time"], NOW_TIME)
-            if abs(score_now) < score_service.SCORE_REMOVE_BELOW and "bought_time" not in event_score:
+            if abs(score_now) < SCORE_REMOVE_BELOW and "bought_time" not in event_score:
                 del user_data["scores"][event_key]
         test_score_by_user[user_id] = user_data
 
         # --- Bước 2: gọi đúng hàm của API /recommend/feed, chấm các sự kiện "giống" ở part 0
         # (6 sự kiện giống các sự kiện user thích nhất) theo chủ đề ---
-        feed_list = get_feed_page(user_id, "", 0, NOW_TIME).event_list
-        related_list = [event for event in feed_list if event.feedSource == "similar"][:TOP_K]
+        feed_list = get_feed_page(user_id, "", 0).event_list
+        related_list = []
+        for event_item in feed_list:
+            if event_item.feedSource == "similar" and len(related_list) < TOP_K:
+                related_list.append(event_item)
         hit = 0
         print()
         print("=== " + persona_name)

@@ -30,7 +30,7 @@ from repositories.chat_repository import save_message, add_usage
 from repositories.event_repository import get_not_ended_events_by_ids
 
 # từ file: services/recommend_service.py - tìm sự kiện bằng chữ (Gemini embedding)
-from services.recommend_service import get_events_by_text
+from services.recommend_service import search_events
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Nhà tổ chức dùng trang "Trợ lý dữ liệu AI" (POST /chat, viết SQL) nên không dùng trợ lý này.
@@ -73,7 +73,8 @@ def find_related_events(question, history_list):
         if old_message["role"] == "user":
             search_text = old_message["content"] + ". " + question
             break
-    event_list = get_events_by_text(search_text, ASSISTANT_EVENT_COUNT)
+    # user_id = 0: trợ lý chỉ mượn kết quả tìm kiếm, không mở phiên tìm kiếm
+    event_list = search_events(0, search_text, ASSISTANT_EVENT_COUNT).event_list
     if len(event_list) == 0:
         event_list = get_not_ended_events_by_ids(repo.get_upcoming_events(ASSISTANT_EVENT_COUNT))
 
@@ -81,6 +82,10 @@ def find_related_events(question, history_list):
     for event_item in event_list:
         # EventItem (pydantic) -> dict để lấy giá trị theo tên trường
         event_data = event_item.model_dump()
+        short_description = event_data["description"]
+        if short_description is None:
+            short_description = ""
+        short_description = short_description[:300]
         compact_list.append(
             {
                 "id": event_data["id"],
@@ -92,7 +97,7 @@ def find_related_events(question, history_list):
                 "address": event_data["address"],
                 "startingPrice": event_data["startingPrice"],
                 "salesStatus": event_data["salesStatus"],
-                "description": (event_data["description"] or "")[:300],
+                "description": short_description,
             }
         )
     return compact_list
@@ -155,7 +160,11 @@ def answer(user_id, role, question, conversation_id):
     # "not_found" / "quota" / "llm_error" để router đổi thành mã HTTP phù hợp
     # --- Bước 1: cuộc trò chuyện, hạn mức ---
     history_list = []
-    if conversation_id is not None and conversation_id > 0:
+    is_old_conversation = False
+    if conversation_id is not None:
+        if conversation_id > 0:
+            is_old_conversation = True
+    if is_old_conversation:
         if repo.get_conversation(conversation_id, user_id, role) is None:
             return "not_found", None
         for message in repo.get_messages(conversation_id, ASSISTANT_HISTORY_COUNT):

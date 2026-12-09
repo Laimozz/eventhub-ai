@@ -24,7 +24,7 @@ Chat:      nhà tổ chức -> backend (JWT, role ORGANIZER) -> POST /chat -> Ge
 ## Cấu trúc thư mục (`ai_service/`)
 
 Chia theo 3 tầng, mỗi tầng chỉ gọi tầng ngay dưới nó: **routers (controller) → services (nghiệp vụ) → repositories (SQL)**.
-Khuôn dữ liệu vào/ra của API nằm ở `schemas/`. Mỗi dòng code tối đa 100 ký tự: cả dự án format cùng 1 kiểu theo `pyproject.toml` (chạy `python -m black .` ở thư mục gốc, cài bằng `pip install black`).
+Lớp thực thể (entity, dữ liệu nghiệp vụ) nằm ở `models/`, khuôn dữ liệu vào/ra của API (DTO) nằm ở `dto/`. Mỗi UC là 1 hàm lớn trong services (`get_feed_page`, `search_events`, `answer_question`), mỗi bước gọi 1 hàm trả về lớp thực thể, cuối cùng đóng gói DTO. Mỗi dòng code tối đa 100 ký tự: cả dự án format cùng 1 kiểu theo `pyproject.toml` (chạy `python -m black .` ở thư mục gốc, cài bằng `pip install black`).
 
 ```
 ai_service/
@@ -34,9 +34,15 @@ ai_service/
 ├── routers/                    CONTROLLER: nhận request, kiểm tra đầu vào, gọi services
 │   ├── recommend_router.py         /log, /recommend/*, /search, /vector-status
 │   └── chat_router.py              /chat/* (chỉ backend gọi được, kiểm tra bằng Depends)
-├── schemas/                    KHUÔN DỮ LIỆU vào/ra của API (class Pydantic)
-│   ├── recommend_schema.py         LogInput, EventItem, RecommendResponse, SearchResponse...
-│   └── chat_schema.py              ChatInput, ChatResponse, MessagePageResponse, QuotaResponse...
+├── models/                     LỚP THỰC THỂ: dữ liệu nghiệp vụ do repository / kho vector / Gemini đóng gói
+│   ├── event_model.py              EventItem, EventMatch, FeedSession
+│   ├── score_model.py              UserEventScore, SessionData, UserScoreData
+│   ├── log_model.py                ActionLog, ShowLog
+│   └── chat_model.py               ChatQuota, ConversationItem, MessageItem, SqlAnswer, SqlResult
+├── dto/                        DTO: khuôn dữ liệu API nhận vào (...Input) và trả ra (...Response)
+│   ├── recommend_dto.py            ViewLogInput, FeedResponse, SearchResponse, RecommendResponse...
+│   ├── chat_dto.py                 ChatInput, ChatResponse, MessagePageResponse...
+│   └── assistant_dto.py            AssistantChatInput
 ├── services/                   NGHIỆP VỤ: ghép các bước
 │   ├── recommend_service.py        3 thành phần gợi ý, sự kiện giống 1 sự kiện, tìm kiếm lai (RRF)
 │   ├── score_service.py            công thức điểm yêu thích, phiên gợi ý

@@ -1,36 +1,7 @@
-# Khuôn dữ liệu vào/ra của API gợi ý, tìm kiếm, nhận log (routers/recommend_router.py).
+# Lớp thực thể của sự kiện (gợi ý, tìm kiếm).
 
-# thư viện: pydantic - khai báo khuôn dữ liệu (BaseModel), tự kiểm tra kiểu khi nhận/trả
+# thư viện: pydantic - khai báo lớp dữ liệu (BaseModel), tự kiểm tra kiểu khi tạo
 from pydantic import BaseModel
-
-# ====== DỮ LIỆU NHẬN VÀO ======
-
-
-class ViewLogInput(BaseModel):
-    # 1 lần user xem trang chi tiết sự kiện (POST /log, frontend gửi khi user rời trang).
-    # KHÔNG có user_id: user lấy từ JWT, nên không ai gửi log thay người khác được
-    event_id: int  # sự kiện user vừa xem
-    view_seconds: int = 0  # số giây user ở lại trang chi tiết
-    session_id: str = ""  # mã phiên gợi ý nếu user bấm từ card gợi ý, còn lại để trống
-
-
-class BackendLogInput(BaseModel):
-    # 1 hành động đặt / mua vé (POST /internal/log, chỉ backend gửi, kèm X-Internal-Key)
-    user_id: int  # backend lấy từ booking, không phải do người dùng gửi
-    event_id: int
-    action: str  # CHECKOUT (tạo booking PENDING) / BUY (booking chuyển sang PAID, gửi đúng 1 lần)
-    session_id: str = ""
-
-
-# ====== DỮ LIỆU TRẢ VỀ ======
-
-
-class LogResponse(BaseModel):
-    status: str  # queued (đã vào hàng đợi) / ignored (khách chưa đăng nhập)
-
-
-class QueueSizeResponse(BaseModel):
-    size: int  # số log đang chờ trong RAM
 
 
 class EventMatch(BaseModel):
@@ -68,36 +39,9 @@ class EventItem(BaseModel):
     searchScore: float | None = None  # /search: độ giống (cosine) với câu tìm kiếm
 
 
-class RecommendResponse(BaseModel):
-    user_id: int
-    session_id: str  # mã phiên gợi ý, frontend gửi lại khi user bấm vào card
-    event_list: list[EventItem]
-
-
-class FeedResponse(BaseModel):
-    user_id: int
-    session_id: str  # mã phiên, gửi lại khi bấm "Xem thêm" và khi user bấm vào card
-    part: int  # part vừa trả (0 = lần hiện đầu tiên, mỗi lần bấm "Xem thêm" tăng 1)
-    has_more: bool  # còn trang sau không
-    event_list: list[EventItem]
-
-
 class FeedSession(BaseModel):
     # 1 phiên "Gợi ý cho bạn" giữ trong bộ nhớ tạm (feed_cache), xếp sẵn lúc mở phiên.
     # Bấm "Xem thêm" chỉ cắt tiếp 12 sự kiện trong event_list, không tính lại.
     user_id: int  # chủ phiên (người khác gửi session_id này thì không dùng được)
     time: float  # lần dùng gần nhất (giây), quá SESSION_CLOSE_MINUTES phút thì bị xóa
     event_list: list[EventItem]  # toàn bộ sự kiện gợi ý của phiên (tối đa 240), đã xếp
-
-
-class SearchResponse(BaseModel):
-    query: str
-    # mã phiên tìm kiếm (chỉ khi đã đăng nhập và có kết quả): gửi kèm log VIEW khi user bấm vào
-    # kết quả, để sự kiện được cộng điểm thưởng tìm kiếm
-    session_id: str = ""
-    event_list: list[EventItem]
-
-
-class VectorStatusResponse(BaseModel):
-    vector_count: int  # số sự kiện đã có vector
-    unread_change_count: int  # số sự kiện đang chờ tạo lại vector

@@ -22,7 +22,7 @@
 #     }
 #   }
 #
-# Dùng TypedDict (dict có khai báo trường), lý do giống schemas/log_schema.py.
+# Dùng TypedDict (dict có khai báo trường), lý do giống models/log_model.py.
 
 # thư viện chuẩn Python: typing - TypedDict khai báo dict có những trường nào, kiểu gì
 from typing import TypedDict

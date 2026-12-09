@@ -64,7 +64,7 @@ Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tín
 
 ### Mục "Gợi ý cho bạn" (`GET /recommend/feed?part_of_sections=&session_id=`)
 
-- **Mở phiên** (part 0): `get_feed_page` lấy điểm yêu thích (`get_user_scores` -> danh sách `UserEventScore`), chọn tối đa 6 sự kiện điểm cao nhất làm **gốc**, rồi xếp sẵn cả danh sách gợi ý của phiên:
+- **Mở phiên** (part 0): `get_feed_page` lấy điểm yêu thích (`get_user_event_scores` -> danh sách `UserEventScore`, rồi giảm điểm theo ngày), chọn tối đa 6 sự kiện điểm cao nhất làm **gốc**, rồi xếp sẵn cả danh sách gợi ý của phiên:
   1. 6 sự kiện yêu thích (nguồn `favorite`),
   2. sự kiện giống các gốc (`EventVectorStore.find_similar_events` -> danh sách `EventMatch`, vector Gemini, 1 lần nhân ma trận mọi sự kiện × các gốc),
   3. sự kiện hot rồi sự kiện sắp diễn ra (`find_hot_events` -> danh sách `EventMatch`).

@@ -83,14 +83,18 @@ def evaluate_search(query_list):
     query_time_list = []
     for query_item in query_list:
         start_time = time.time()
+        # Gọi Gemini trước để bắt lỗi hết lượt (find_nearest_events gặp lỗi chỉ trả danh sách rỗng).
+        # Vector được nhớ lại, nên find_nearest_events ngay sau đó không gọi Gemini lần nữa
         try:
-            query_vector = convert_query_to_vector(query_item["query"])
+            convert_query_to_vector(query_item["query"])
         except Exception:
             # Gói miễn phí chỉ 100 đoạn chữ / phút: hết lượt thì chờ 1 phút rồi gửi lại
             time.sleep(61)
             start_time = time.time()
-            query_vector = convert_query_to_vector(query_item["query"])
-        ranked_id_list = [match.event_id for match in find_nearest_events(query_vector, 50)]
+            convert_query_to_vector(query_item["query"])
+        ranked_id_list = []
+        for match in find_nearest_events(query_item["query"], 50):
+            ranked_id_list.append(match.event_id)
         query_time_list.append(time.time() - start_time)
         total["recall5"] += get_recall_at(ranked_id_list, query_item["relevant"], 5)
         total["mrr10"] += get_reciprocal_rank(ranked_id_list, query_item["relevant"], TOP_N)
@@ -103,7 +107,9 @@ def evaluate_search(query_list):
 
 def evaluate_related(event_row_list):
     # Với mỗi sự kiện: 5 sự kiện giống nhất (find_similar_events) có bao nhiêu % cùng thể loại
-    category_by_id = {row["id"]: row["category_name"] for row in event_row_list}
+    category_by_id = {}
+    for event_row in event_row_list:
+        category_by_id[event_row["id"]] = event_row["category_name"]
     total_precision = 0.0
     for event_row in event_row_list:
         top_list = find_similar_events([event_row["id"]], [1.0])[:5]

@@ -27,8 +27,8 @@ from repositories.base_db import run_query, run_update, run_insert, run_insert_r
 # từ file: models/chat_model.py - bảng ai_conversations, ai_messages
 from models.chat_model import AiConversation, AiMessage
 
-# từ file: dto/chat_dto.py - hạn mức token
-from dto.chat_dto import ChatQuota
+# từ file: dto/chat_dto.py - hạn mức token, câu trả lời Gemini, câu trả lời gửi frontend
+from dto.chat_dto import ChatQuota, SqlAnswer, ChatResponse
 
 # ====== Hằng số chỉ dùng trong file này ======
 LLM_SQL_TIMEOUT_MS = 3000  # câu SQL của AI chạy quá 3 giây thì DB tự hủy
@@ -39,7 +39,7 @@ FREE_MONTHLY_TOKENS = 200000  # nhà tổ chức chưa mua gói thì mỗi thán
 # Giá trị do người dùng gửi lên luôn truyền qua tham số %(...)s, không bao giờ ghép vào chuỗi.
 
 
-def get_token_quota(organizer_id):
+def get_token_quota(organizer_id: int) -> ChatQuota:
     # Hạn mức token tháng này: có gói còn hạn thì lấy theo gói lớn nhất, không có thì mức miễn phí,
     # trừ đi số token đã dùng từ đầu tháng. Trả về: ChatQuota
     sql = f"""
@@ -59,9 +59,9 @@ def get_token_quota(organizer_id):
               AND created_at >= date_trunc('month', {NOW_UTC})
         ) AS used_tokens
     """
-    row = run_query(sql, {"organizer_id": organizer_id, "free_tokens": FREE_MONTHLY_TOKENS})[0]
-    token_limit = int(row["token_limit"])
-    used_tokens = int(row["used_tokens"])
+    row: dict = run_query(sql, {"organizer_id": organizer_id, "free_tokens": FREE_MONTHLY_TOKENS})[0]
+    token_limit: int = int(row["token_limit"])
+    used_tokens: int = int(row["used_tokens"])
     return ChatQuota(
         organizer_id=organizer_id,
         token_limit=token_limit,
@@ -70,20 +70,20 @@ def get_token_quota(organizer_id):
     )
 
 
-def create_conversation(organizer_id, title):
+def create_conversation(organizer_id: int, title: str) -> AiConversation:
     # Tạo 1 cuộc trò chuyện mới. Trả về: AiConversation
     sql = f"""
     INSERT INTO ai_conversations (users_id, owner_role, source, title, created_at, updated_at)
     VALUES (%(organizer_id)s, 'ORGANIZER', 'AI_SERVICE', %(title)s, {NOW_UTC}, {NOW_UTC})
     RETURNING id, title, created_at, updated_at
     """
-    row = run_insert_row(sql, {"organizer_id": organizer_id, "title": title})
+    row: dict = run_insert_row(sql, {"organizer_id": organizer_id, "title": title})
     return AiConversation(
         id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
     )
 
 
-def get_conversation(conversation_id, organizer_id):
+def get_conversation(conversation_id: int, organizer_id: int) -> AiConversation | None:
     # 1 cuộc trò chuyện của nhà tổ chức này (chặn đọc chat của người khác).
     # Trả về: AiConversation, không có / không phải của mình thì None
     sql = """
@@ -91,16 +91,18 @@ def get_conversation(conversation_id, organizer_id):
     WHERE id = %(conversation_id)s AND users_id = %(organizer_id)s
       AND owner_role = 'ORGANIZER' AND source = 'AI_SERVICE'
     """
-    row_list = run_query(sql, {"conversation_id": conversation_id, "organizer_id": organizer_id})
+    row_list: list[dict] = run_query(
+        sql, {"conversation_id": conversation_id, "organizer_id": organizer_id}
+    )
     if len(row_list) == 0:
         return None
-    row = row_list[0]
+    row: dict = row_list[0]
     return AiConversation(
         id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
     )
 
 
-def get_conversations(organizer_id, limit):
+def get_conversations(organizer_id: int, limit: int) -> list[AiConversation]:
     # Các cuộc trò chuyện của nhà tổ chức, cái mới nói chuyện xếp trên. Trả về: list AiConversation
     sql = """
     SELECT id, title, created_at, updated_at
@@ -109,19 +111,20 @@ def get_conversations(organizer_id, limit):
     ORDER BY updated_at DESC, id DESC
     LIMIT %(limit)s
     """
-    conversation_list = []
+    conversation_list: list[AiConversation] = []
+    row: dict
     for row in run_query(sql, {"organizer_id": organizer_id, "limit": limit}):
-        conversation = AiConversation(
+        conversation: AiConversation = AiConversation(
             id=row["id"], title=row["title"], created_at=row["created_at"], updated_at=row["updated_at"]
         )
         conversation_list.append(conversation)
     return conversation_list
 
 
-def get_recent_messages(conversation_id, before_id, limit):
+def get_recent_messages(conversation_id: int, before_id: int, limit: int) -> list[AiMessage]:
     # `limit` tin nhắn ngay trước tin nhắn before_id (before_id = 0: các tin nhắn mới nhất).
     # Xếp cũ -> mới như màn hình chat. Trả về: list AiMessage
-    before_condition = ""
+    before_condition: str = ""
     if before_id > 0:
         before_condition = "AND id < %(before_id)s"
     sql = f"""
@@ -131,13 +134,14 @@ def get_recent_messages(conversation_id, before_id, limit):
     ORDER BY id DESC
     LIMIT %(limit)s
     """
-    params = {"conversation_id": conversation_id, "before_id": before_id, "limit": limit}
-    message_list = []
+    params: dict = {"conversation_id": conversation_id, "before_id": before_id, "limit": limit}
+    message_list: list[AiMessage] = []
+    row: dict
     for row in run_query(sql, params):
-        content = row["content"]
+        content: str = row["content"]
         if content is None:
             content = ""
-        message = AiMessage(
+        message: AiMessage = AiMessage(
             id=row["id"], role=row["role"], content=content, created_at=row["created_at"]
         )
         message_list.append(message)
@@ -146,20 +150,22 @@ def get_recent_messages(conversation_id, before_id, limit):
     return message_list
 
 
-def save_message(conversation_id, role, content):
+def save_message(conversation_id: int, role: str, content: str) -> AiMessage:
     # Lưu 1 tin nhắn, cập nhật giờ nói chuyện gần nhất của cuộc trò chuyện. Trả về: AiMessage
     sql = f"""
     INSERT INTO ai_messages (ai_conversations_id, role, content, created_at)
     VALUES (%(conversation_id)s, %(role)s, %(content)s, {NOW_UTC})
     RETURNING id, role, content, created_at
     """
-    row = run_insert_row(sql, {"conversation_id": conversation_id, "role": role, "content": content})
-    update_sql = f"UPDATE ai_conversations SET updated_at = {NOW_UTC} WHERE id = %(conversation_id)s"
+    row: dict = run_insert_row(
+        sql, {"conversation_id": conversation_id, "role": role, "content": content}
+    )
+    update_sql: str = f"UPDATE ai_conversations SET updated_at = {NOW_UTC} WHERE id = %(conversation_id)s"
     run_update(update_sql, {"conversation_id": conversation_id})
     return AiMessage(id=row["id"], role=row["role"], content=row["content"], created_at=row["created_at"])
 
 
-def run_llm_sql(sql, organizer_id):
+def run_llm_sql(sql: str, organizer_id: int) -> list[dict]:
     # Chạy câu SQL do AI viết, bằng tài khoản ai_readonly (KHÔNG dùng tài khoản postgres).
     # DB tự lọc dữ liệu theo organizer_id nhờ Row Level Security (sql/chat_setup.sql),
     # nên câu SQL có viết gì cũng không thấy được dữ liệu của nhà tổ chức khác.
@@ -178,18 +184,20 @@ def run_llm_sql(sql, organizer_id):
             cursor.execute(
                 "SELECT * FROM (\n" + sql + "\n) AS llm_result LIMIT " + str(int(LLM_SQL_MAX_ROWS))
             )
-            db_row_list = cursor.fetchall()
+            db_row_list: list[dict] = cursor.fetchall()
     finally:
         # Luôn hủy giao dịch rồi đóng kết nối: không có gì được ghi lại
         connection.rollback()
         connection.close()
 
     # Số kiểu Decimal (tiền, phần trăm) đổi thành float để JSON trả về là số
-    row_list = []
+    row_list: list[dict] = []
+    db_row: dict
     for db_row in db_row_list:
-        row = {}
+        row: dict = {}
+        column_name: str
         for column_name in db_row:
-            value = db_row[column_name]
+            value: object = db_row[column_name]
             if isinstance(value, Decimal):
                 value = float(value)
             row[column_name] = value
@@ -197,14 +205,14 @@ def run_llm_sql(sql, organizer_id):
     return row_list
 
 
-def add_usage(organizer_id, conversation_id, input_tokens, output_tokens):
+def add_usage(organizer_id: int, conversation_id: int, input_tokens: int, output_tokens: int) -> int:
     # Ghi số token của 1 lần gọi LLM vào bảng ai_usage (trợ lý hỏi đáp cũng dùng hàm này)
     sql = f"""
     INSERT INTO ai_usage (users_id, ai_conversations_id, input_tokens, output_tokens, created_at)
     VALUES (%(organizer_id)s, %(conversation_id)s, %(input_tokens)s, %(output_tokens)s, {NOW_UTC})
     RETURNING id
     """
-    params = {
+    params: dict = {
         "organizer_id": organizer_id,
         "conversation_id": conversation_id,
         "input_tokens": input_tokens,
@@ -213,35 +221,43 @@ def add_usage(organizer_id, conversation_id, input_tokens, output_tokens):
     return run_insert(sql, params)
 
 
-def to_json_value(value):
+def to_json_value(value: object) -> str:
     # json.dumps không tự đổi được ngày giờ của DB: đổi thành chuỗi ISO giống FastAPI
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     return str(value)
 
 
-def save_answer(organizer_id, question, model_name, sql_answer, query_status, error_text, chat_response):
+def save_answer(
+    organizer_id: int,
+    question: str,
+    model_name: str,
+    sql_answer: SqlAnswer,
+    query_status: str,
+    error_text: str,
+    chat_response: ChatResponse,
+) -> None:
     # Lưu kết quả 1 câu hỏi (POST /chat): câu hỏi, câu trả lời, số token, nhật ký câu hỏi
-    conversation_id = chat_response.conversation_id
+    conversation_id: int = chat_response.conversation_id
 
     # --- Bước 1: câu hỏi và câu trả lời vào bảng ai_messages. Câu trả lời lưu dạng JSON
     #     (câu chữ, SQL, bảng kết quả, cách hiện) để mở lại vẫn thấy như lúc hỏi ---
     save_message(conversation_id, "user", question)
-    answer_data = chat_response.model_dump(exclude={"conversation_id"})
-    answer_text = json.dumps(answer_data, ensure_ascii=False, default=to_json_value)
+    answer_data: dict = chat_response.model_dump(exclude={"conversation_id"})
+    answer_text: str = json.dumps(answer_data, ensure_ascii=False, default=to_json_value)
     save_message(conversation_id, "assistant", answer_text)
 
     # --- Bước 2: số token Gemini đã dùng (trừ vào hạn mức tháng) ---
     add_usage(organizer_id, conversation_id, sql_answer.input_tokens, sql_answer.output_tokens)
 
     # --- Bước 3: nhật ký câu hỏi (bảng ai_query_logs), để xem lại câu nào AI làm sai ---
-    log_sql = f"""
+    log_sql: str = f"""
     INSERT INTO ai_query_logs (users_id, ai_conversations_id, question, answer_type,
                                sql_text, status, row_count, error_text, model_name, created_at)
     VALUES (%(organizer_id)s, %(conversation_id)s, %(question)s, %(answer_type)s,
             %(sql_text)s, %(status)s, %(row_count)s, %(error_text)s, %(model_name)s, {NOW_UTC})
     """
-    log_params = {
+    log_params: dict = {
         "organizer_id": organizer_id,
         "conversation_id": conversation_id,
         "question": question,

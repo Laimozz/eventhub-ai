@@ -94,7 +94,7 @@ def get_system_prompt():
     return system_prompt
 
 
-def make_refuse_answer(message):
+def make_refuse_answer(message: str) -> SqlAnswer:
     # Câu trả lời "từ chối" dựng sẵn, dùng khi Gemini lỗi, bị chặn hoặc không trả về gì.
     # Trả về: SqlAnswer
     return SqlAnswer(
@@ -111,7 +111,7 @@ def make_refuse_answer(message):
     )
 
 
-def make_sql_answer(answer_data):
+def make_sql_answer(answer_data: dict) -> SqlAnswer:
     # Đóng gói dict JSON Gemini trả về thành SqlAnswer.
     # JSON thiếu trường thì báo lỗi KeyError (nơi gọi sẽ đổi thành câu từ chối)
     return SqlAnswer(
@@ -128,14 +128,14 @@ def make_sql_answer(answer_data):
     )
 
 
-def number_or_zero(value):
+def number_or_zero(value: int | None) -> int:
     # Gemini có lúc để trống (None) số token: coi như 0
     if value is None:
         return 0
     return value
 
 
-def ask_llm_for_sql(question, history_list, model_name):
+def ask_llm_for_sql(question: str, history_list: list[dict[str, str]], model_name: str) -> SqlAnswer:
     # Gửi câu hỏi (kèm vài tin nhắn gần nhất để hiểu ngữ cảnh) cho Gemini.
     #   question     - câu hỏi mới, ví dụ "Tháng này sự kiện nào bán nhiều vé nhất?"
     #   history_list - tin nhắn cũ [{"role": "user"/"assistant", "content": "..."}]
@@ -169,7 +169,10 @@ def ask_llm_for_sql(question, history_list, model_name):
                 # ít ngẫu nhiên nhất: cùng câu hỏi cho cùng câu SQL
                 temperature=0,
                 # Mức suy nghĩ: càng cao càng viết SQL khó tốt hơn nhưng chậm và tốn token hơn
-                thinking_config=types.ThinkingConfig(thinking_level=LLM_THINKING_LEVEL),
+                # ("low" trong config -> types.ThinkingLevel.LOW)
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel(LLM_THINKING_LEVEL.upper())
+                ),
             ),
         )
     except Exception as error:

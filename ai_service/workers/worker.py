@@ -70,7 +70,7 @@ def update_scores_from_batch(
     # Trả về: không trả gì, sửa thẳng vào user_cache, saved_row_by_user, changed_user_set
 
     # --- Bước 1: gom log theo user_id (giữ nguyên thứ tự thời gian) ---
-    user_log_dict = {}
+    user_log_dict: dict[int, list[ActionLog | ShowLog]] = {}  # {user_id: các log của user}
     for log_data in log_list:
         user_id = log_data["user_id"]
         if user_id not in user_log_dict:

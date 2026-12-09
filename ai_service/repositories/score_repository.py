@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS user_score_states (
 """
 
 
-def make_user_event_score(row) -> UserEventScore:
+def make_user_event_score(row: dict) -> UserEventScore:
     # Đóng gói 1 dòng của bảng user_event_scores thành 1 UserEventScore.
     # Cột nào NULL thì không đưa vào (giống lúc chưa có trường đó)
     event_score = UserEventScore(

@@ -32,7 +32,7 @@ EMBEDDING_RETRY_COUNT = 3
 QUERY_CACHE_SIZE = 500
 
 gemini_client = None
-query_vector_by_text = {}
+query_vector_by_text: dict[str, np.ndarray] = {}  # {câu tìm kiếm: vector}
 query_cache_lock = threading.Lock()
 
 

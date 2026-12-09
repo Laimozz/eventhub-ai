@@ -22,6 +22,9 @@
 #   điểm 1 user      : models/score_model.py (UserScoreState, UserEventScore, SessionData)
 #   đọc / ghi DB     : repositories/score_repository.py
 
+# thư viện chuẩn Python: typing - cast báo cho trình kiểm tra kiểu biết kiểu thật của biến
+from typing import cast
+
 # từ file: dto/log_dto.py - cấu trúc 1 log (hành động, phiên gợi ý)
 from dto.log_dto import ActionLog, ShowLog
 
@@ -140,7 +143,7 @@ def add_score(user_data: UserScoreState, event_id: int, score: float, now_time: 
         old_score = user_data["scores"][event_key]
         old_value = reduce_score_by_time(old_score["value"], old_score["time"], now_time)
         # Chép lại các thông tin phụ của lần trước (đã mua chưa, ngày mua, lần xem gần nhất)
-        new_score = UserEventScore(old_score)
+        new_score: UserEventScore = old_score.copy()
     else:
         old_value = 0.0
         new_score = UserEventScore(event_id=event_id, bought=False)
@@ -199,9 +202,11 @@ def update_user_with_logs(user_data: UserScoreState, log_list: list[ActionLog | 
         # --- Bước 2: SHOW = API gợi ý / tìm kiếm vừa cho user xem 1 trang sự kiện
         #     -> mở phiên, hoặc thêm trang vào phiên (bấm "Xem thêm" dùng lại mã phiên) ---
         if action == "SHOW":
-            kind = log_data.get("kind", "RECOMMEND")
-            page = log_data.get("page", 0)
-            session_id = log_data["session_id"]
+            # action = SHOW thì chắc chắn là ShowLog (cast: báo cho trình kiểm tra kiểu biết điều đó)
+            show_log: ShowLog = cast(ShowLog, log_data)
+            kind: str = show_log.get("kind", "RECOMMEND")
+            page: int = show_log.get("page", 0)
+            session_id = show_log["session_id"]
             if session_id not in session_dict:
                 session_dict[session_id] = SessionData(
                     time=log_time, shown=[], clicked=[], pages=[], kind=kind
@@ -210,7 +215,7 @@ def update_user_with_logs(user_data: UserScoreState, log_list: list[ActionLog | 
             page_list = list(session_data.get("pages", []))
             if len(page_list) != len(session_data["shown"]):
                 page_list = [0] * len(session_data["shown"])
-            for event_id in log_data["shown_event_ids"]:
+            for event_id in show_log["shown_event_ids"]:
                 if event_id not in session_data["shown"]:
                     session_data["shown"].append(event_id)
                     page_list.append(page)
@@ -226,34 +231,37 @@ def update_user_with_logs(user_data: UserScoreState, log_list: list[ActionLog | 
             continue
 
         # --- Bước 3: VIEW = user xem sự kiện -> cộng điểm xem (chống F5) + thưởng tìm kiếm ---
-        event_id = log_data["event_id"]
+        # Còn lại là VIEW / CHECKOUT / BUY: chắc chắn là ActionLog
+        action_log: ActionLog = cast(ActionLog, log_data)
+        event_id = action_log["event_id"]
         event_key = str(event_id)
         if action == "VIEW":
             # 3a. Chống F5: xem lại trong VIEW_REPEAT_MINUTES phút thì chỉ cộng phần cao hơn
             #     lần xem tốt nhất trong khoảng đó (lần 1: 1.08, lần 2: 3.00 -> chỉ cộng 1.92)
-            view_score = get_view_score(log_data["view_seconds"])
+            view_score = get_view_score(action_log["view_seconds"])
             score_to_add = view_score
             window_start = log_time
             window_best = view_score
-            old_score = score_dict.get(event_key)
-            if (
-                old_score is not None
-                and "view_window_start" in old_score
-                and log_time - old_score["view_window_start"] < VIEW_REPEAT_MINUTES * 60
-            ):
+            in_view_window: bool = False
+            if event_key in score_dict:
+                old_score: UserEventScore = score_dict[event_key]
+                if "view_window_start" in old_score:
+                    if log_time - old_score["view_window_start"] < VIEW_REPEAT_MINUTES * 60:
+                        in_view_window = True
+            if in_view_window:
                 window_start = old_score["view_window_start"]
                 window_best = max(view_score, old_score["view_window_best"])
                 score_to_add = max(0.0, view_score - old_score["view_window_best"])
 
             # 3b. Bấm từ kết quả tìm kiếm (xem đủ lâu, chưa được thưởng ở phiên tìm kiếm nào
             #     còn mở) -> cộng thêm SEARCH_CLICK_SCORE, nhớ vào danh sách "bonus" của phiên
-            search_session = session_dict.get(log_data["session_id"])
-            if (
-                search_session is not None
-                and search_session.get("kind") == "SEARCH"
-                and event_id in search_session["shown"]
-                and log_data["view_seconds"] >= MISCLICK_SECONDS
-            ):
+            clicked_from_search: bool = False
+            if action_log["session_id"] in session_dict:
+                search_session: SessionData = session_dict[action_log["session_id"]]
+                if search_session.get("kind") == "SEARCH" and event_id in search_session["shown"]:
+                    if action_log["view_seconds"] >= MISCLICK_SECONDS:
+                        clicked_from_search = True
+            if clicked_from_search:
                 already_bonus = False
                 for other_session in session_dict.values():
                     if event_id in other_session.get("bonus", []):
@@ -306,10 +314,10 @@ def save_many_user_scores(
         for event_key in list(score_dict):
             event_score = score_dict[event_key]
             score_now = reduce_score_by_time(event_score["value"], event_score["time"], now_time)
-            recently_bought = (
-                "bought_time" in event_score
-                and now_time - event_score["bought_time"] < BUY_MEMORY_DAYS * SECONDS_PER_DAY
-            )
+            recently_bought: bool = False
+            if "bought_time" in event_score:
+                if now_time - event_score["bought_time"] < BUY_MEMORY_DAYS * SECONDS_PER_DAY:
+                    recently_bought = True
             if abs(score_now) < SCORE_REMOVE_BELOW and recently_bought == False:
                 del score_dict[event_key]
 

@@ -30,6 +30,9 @@ import threading
 # thư viện chuẩn Python: time - đổi thời gian log thành giờ:phút:giây
 import time
 
+# thư viện chuẩn Python: typing - cast báo cho trình kiểm tra kiểu biết kiểu thật của biến
+from typing import cast
+
 # từ file: config.py - các con số của công thức điểm
 from config import (
     MISCLICK_SECONDS,
@@ -127,9 +130,9 @@ def describe_view(user_data: UserScoreState, log_data: ActionLog) -> str:
         if log_data["time"] - score_item["view_window_start"] < VIEW_REPEAT_MINUTES * 60:
             in_window = True
 
-    if in_window == False:
+    if in_window == False or score_item is None:
         return text + f", lần xem đầu trong {VIEW_REPEAT_MINUTES} phút"
-    best_score = score_item["view_window_best"]
+    best_score: float = score_item["view_window_best"]
     if view_score <= best_score:
         return text + f", không hơn lần tốt nhất {best_score:.2f} -> không cộng (chống F5)"
     return text + f", lần tốt nhất trước đó {best_score:.2f} -> chỉ cộng phần chênh (chống F5)"
@@ -138,8 +141,10 @@ def describe_view(user_data: UserScoreState, log_data: ActionLog) -> str:
 def describe_action(user_data: UserScoreState, log_data: ActionLog | ShowLog) -> str:
     # Câu giải thích chính của 1 log (in ngay sau tên hành động)
     # Nhận: điểm của user (trước khi tính log này), 1 log. Trả về: 1 câu
-    action = log_data["action"]
+    action: str = log_data["action"]
     if action == "SHOW":
+        # action = SHOW thì chắc chắn là ShowLog (cast: báo cho trình kiểm tra kiểu biết điều đó)
+        log_data = cast(ShowLog, log_data)
         id_text = ", ".join(str(event_id) for event_id in log_data["shown_event_ids"])
         close_clock = format_clock(log_data["time"] + SESSION_CLOSE_MINUTES * 60)
         session_text = format_session(log_data["session_id"])
@@ -165,13 +170,15 @@ def describe_action(user_data: UserScoreState, log_data: ActionLog | ShowLog) ->
             f"Bấm Xem thêm -> part {page} ({card_count} card): {id_text}"
             f" -> phiên {session_text}, gia hạn tới {close_clock}"
         )
+    # Còn lại là VIEW / CHECKOUT / BUY: chắc chắn là ActionLog
+    action_log: ActionLog = cast(ActionLog, log_data)
     if action == "VIEW":
-        return describe_view(user_data, log_data)
+        return describe_view(user_data, action_log)
     if action == "CHECKOUT":
-        return f"Sự kiện {log_data['event_id']} · bắt đầu đặt vé -> +{CHECKOUT_SCORE:.2f}"
+        return f"Sự kiện {action_log['event_id']} · bắt đầu đặt vé -> +{CHECKOUT_SCORE:.2f}"
     if action == "BUY":
         return (
-            f"Sự kiện {log_data['event_id']} · mua vé thành công"
+            f"Sự kiện {action_log['event_id']} · mua vé thành công"
             f" -> +{BUY_SCORE:.2f}, đánh dấu đã mua"
         )
     return f"Hành động lạ '{action}' -> không cộng điểm"
@@ -208,15 +215,17 @@ def describe_closed_sessions(
             " trừ card lướt qua ở part đó và các part trước, cộng đúng bấy nhiêu cho card được bấm"
         )
         # Gom theo part: mỗi part 1 dòng
-        skipped_by_page = {}
-        clicked_text_list = []
+        skipped_by_page: dict[int, list[int]] = {}  # {part: các sự kiện bị lướt qua ở part đó}
+        clicked_text_list: list[str] = []
         for index in range(len(session_data["shown"])):
             event_id = session_data["shown"][index]
             if event_id not in change_by_id:
                 continue
             change = change_by_id[event_id]
             if change < 0:
-                skipped_by_page.setdefault(page_list[index], []).append(event_id)
+                if page_list[index] not in skipped_by_page:
+                    skipped_by_page[page_list[index]] = []
+                skipped_by_page[page_list[index]].append(event_id)
             else:
                 clicked_text_list.append(
                     f"sự kiện {event_id} (part {page_list[index]}) {change:+.2f}"
@@ -302,15 +311,16 @@ def update_one_log_and_describe(
                 f" (chờ {FEED_CLOSE_GRACE_SECONDS}s cho log VIEW tới kịp)"
             )
     if action != "SHOW":
-        click_line = describe_click(log_data, before_sessions, after_sessions)
+        # Không phải SHOW thì chắc chắn là ActionLog
+        action_log: ActionLog = cast(ActionLog, log_data)
+        click_line = describe_click(action_log, before_sessions, after_sessions)
         if click_line != "":
             line_list.append(click_line)
-    if action != "SHOW":
-        event_key = str(log_data["event_id"])
+        event_key = str(action_log["event_id"])
         before = before_scores.get(event_key, 0.0)
         after = after_scores.get(event_key, 0.0)
         line_list.append(
-            f"{DETAIL_INDENT}điểm sự kiện {log_data['event_id']}: {format_change(before, after)}"
+            f"{DETAIL_INDENT}điểm sự kiện {action_log['event_id']}: {format_change(before, after)}"
         )
     return line_list
 

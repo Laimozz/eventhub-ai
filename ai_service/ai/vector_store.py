@@ -27,26 +27,28 @@ VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
 # Đổi 1 trong 2 thì tăng số này: vector cũ tự bị bỏ, tạo lại hết khi khởi động
 VECTOR_VERSION = "gemini-embedding-001|768|5"
 
-vector_by_id = {}  # event_id -> vector
-matrix_cache = None  # [danh sách id, ma trận] ghép sẵn để tìm nhanh; kho đổi thì về None
+vector_by_id: dict[int, numpy.ndarray] = {}  # {id sự kiện: vector 768 chiều}
+# (danh sách id, ma trận) ghép sẵn để tìm nhanh; kho đổi thì về None
+matrix_cache: tuple[list[int], numpy.ndarray] | None = None
 store_lock = threading.Lock()
 
 
-def get_matrix():
+def get_matrix() -> tuple[list[int], numpy.ndarray]:
     # Ghép các vector thành ma trận (mỗi hàng 1 sự kiện). Phải gọi trong store_lock
     global matrix_cache
     if matrix_cache is None:
-        id_list = []
-        vector_list = []
+        id_list: list[int] = []
+        vector_list: list[numpy.ndarray] = []
+        event_id: int
         for event_id in vector_by_id:
             id_list.append(event_id)
             vector_list.append(vector_by_id[event_id])
-        matrix = numpy.array(vector_list, dtype=numpy.float32)
-        matrix_cache = [id_list, matrix]
+        matrix: numpy.ndarray = numpy.array(vector_list, dtype=numpy.float32)
+        matrix_cache = (id_list, matrix)
     return matrix_cache
 
 
-def set_event_vector(event_id, vector):
+def set_event_vector(event_id: int, vector: numpy.ndarray) -> None:
     # Thêm vector cho sự kiện mới, hoặc thay vector của sự kiện vừa sửa
     global matrix_cache
     with store_lock:
@@ -54,7 +56,7 @@ def set_event_vector(event_id, vector):
         matrix_cache = None
 
 
-def remove_event_vector(event_id):
+def remove_event_vector(event_id: int) -> None:
     # Xóa vector của sự kiện đã bị xóa khỏi DB
     global matrix_cache
     with store_lock:
@@ -63,7 +65,7 @@ def remove_event_vector(event_id):
             matrix_cache = None
 
 
-def count_vectors():
+def count_vectors() -> int:
     with store_lock:
         return len(vector_by_id)
 
@@ -75,7 +77,7 @@ def find_nearest_events(query_text: str, top_n: int) -> dict[int, float]:
 
     # --- Bước 1: nhờ Gemini đổi câu tìm kiếm thành vector ---
     try:
-        query_vector = convert_query_to_vector(query_text)
+        query_vector: numpy.ndarray = convert_query_to_vector(query_text)
     except Exception as error:
         print("Tìm kiếm lỗi khi gọi Gemini embedding:", error)
         return {}
@@ -84,14 +86,17 @@ def find_nearest_events(query_text: str, top_n: int) -> dict[int, float]:
     with store_lock:
         if len(vector_by_id) == 0:
             return {}
+        id_list: list[int]
+        matrix: numpy.ndarray
         id_list, matrix = get_matrix()
     # vector đã chuẩn hóa độ dài 1 nên tích vô hướng chính là độ giống cosine
     # (matrix @ vector: nhân ma trận, ra độ giống của từng sự kiện)
-    score_array = matrix @ query_vector
+    score_array: numpy.ndarray = matrix @ query_vector  # độ giống của từng sự kiện
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
-    position_list = numpy.argsort(-score_array)
+    position_list: numpy.ndarray = numpy.argsort(-score_array)
 
-    score_by_event_id = {}
+    score_by_event_id: dict[int, float] = {}
+    position: int
     for position in position_list:
         if len(score_by_event_id) >= top_n:
             break
@@ -105,41 +110,45 @@ def find_similar_events(seed_event_id_list: list[int], weight_list: list[float])
     # Sự kiện gốc chưa có vector (vừa tạo) thì bỏ qua.
     # Trả về: dict {id sự kiện: độ giống}, giống nhất đứng trước, không có chính các sự kiện gốc
     with store_lock:
-        seed_vector_list = []
-        seed_weight_list = []
+        seed_vector_list: list[numpy.ndarray] = []
+        seed_weight_list: list[float] = []
+        index: int
         for index in range(len(seed_event_id_list)):
-            seed_event_id = seed_event_id_list[index]
+            seed_event_id: int = seed_event_id_list[index]
             if seed_event_id in vector_by_id:
                 seed_vector_list.append(vector_by_id[seed_event_id])
                 seed_weight_list.append(weight_list[index])
         if len(seed_vector_list) == 0:
             return {}
+        id_list: list[int]
+        matrix: numpy.ndarray
         id_list, matrix = get_matrix()
 
     # Nhân ma trận 1 lần: hàng i, cột j = cosine(sự kiện i, gốc j), rồi lấy trung bình có trọng số
     # (seed_matrix.T: xoay ma trận gốc để mỗi cột là 1 sự kiện gốc)
-    seed_matrix = numpy.array(seed_vector_list, dtype=numpy.float32)
-    similarity_matrix = matrix @ seed_matrix.T
-    weight_array = numpy.array(seed_weight_list, dtype=numpy.float32)
-    score_array = similarity_matrix @ weight_array / weight_array.sum()
+    seed_matrix: numpy.ndarray = numpy.array(seed_vector_list, dtype=numpy.float32)
+    similarity_matrix: numpy.ndarray = matrix @ seed_matrix.T
+    weight_array: numpy.ndarray = numpy.array(seed_weight_list, dtype=numpy.float32)
+    score_array: numpy.ndarray = similarity_matrix @ weight_array / weight_array.sum()
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
-    position_list = numpy.argsort(-score_array)
+    position_list: numpy.ndarray = numpy.argsort(-score_array)
 
-    score_by_event_id = {}
+    score_by_event_id: dict[int, float] = {}
+    position: int
     for position in position_list:
-        event_id = id_list[position]
+        event_id: int = id_list[position]
         if event_id in seed_event_id_list:
             continue
         score_by_event_id[event_id] = float(score_array[position])
     return score_by_event_id
 
 
-def load_store():
+def load_store() -> bool:
     # Đọc file vector. Trả về True nếu đọc được và đúng phiên bản, False nếu cần tạo lại từ đầu
     if os.path.exists(VECTOR_FILE) == False:
         return False
-    saved_file = numpy.load(VECTOR_FILE, allow_pickle=False)
-    file_is_old = False
+    saved_file = numpy.load(VECTOR_FILE, allow_pickle=False)  # các mảng đã lưu: version, id_list, vectors
+    file_is_old: bool = False
     if "version" not in saved_file.files:
         file_is_old = True
     elif str(saved_file["version"]) != VECTOR_VERSION:
@@ -147,19 +156,22 @@ def load_store():
     if file_is_old:
         print("File vector được tạo bằng model hoặc cách ghép chữ khác, sẽ tạo lại toàn bộ vector")
         return False
-    id_list = saved_file["id_list"].tolist()
+    id_list: list[int] = saved_file["id_list"].tolist()
+    row_number: int
     for row_number in range(len(id_list)):
         set_event_vector(id_list[row_number], saved_file["vectors"][row_number])
     return True
 
 
-def save_store():
+def save_store() -> None:
     # Ghi kho vector ra file (ghi file tạm rồi đổi tên, không bao giờ để lại file ghi dở)
     with store_lock:
         if len(vector_by_id) == 0:
             return
+        id_list: list[int]
+        matrix: numpy.ndarray
         id_list, matrix = get_matrix()
-    temp_path = VECTOR_FILE + ".tmp.npz"
+    temp_path: str = VECTOR_FILE + ".tmp.npz"
     numpy.savez(
         temp_path,
         id_list=numpy.array(id_list, dtype=numpy.int64),

@@ -33,6 +33,9 @@ from workers.log_queue import add_log_to_queue
 from dto.recommend_dto import EventItem, FeedResponse, SearchResponse, RecommendResponse
 from dto.log_dto import ShowLog
 
+# từ file: models/score_model.py - 1 dòng bảng user_event_scores
+from models.score_model import UserEventScore
+
 # ====== Hằng số chỉ dùng trong file này ======
 FEED_PAGE_SIZE = 12  # mỗi part của mục "Gợi ý cho bạn" có 12 sự kiện
 FEED_FAVORITE_COUNT = 6  # đứng đầu là tối đa 6 sự kiện user thích nhất (cũng là 6 sự kiện gốc)
@@ -55,12 +58,14 @@ feed_last_used_by_key: dict[str, float] = {}
 feed_lock = threading.Lock()
 
 
-def get_score_value(event_score):
+def get_score_value(event_score: UserEventScore) -> float:
     # Dùng để xếp danh sách điểm: xếp theo điểm (value)
     return event_score["value"]
 
 
-def create_session(user_id, shown_event_list, session_id, page, kind):
+def create_session(
+    user_id: int, shown_event_list: list[EventItem], session_id: str, page: int, kind: str
+) -> str:
     # Ghi lại những sự kiện vừa cho user xem (log SHOW gửi sang worker qua hàng đợi).
     # Sau SESSION_CLOSE_MINUTES phút, worker trừ điểm card bị lướt qua, cộng điểm card được bấm.
     #   session_id rỗng thì tạo mã mới. kind: FEED / RECOMMEND / SEARCH
@@ -72,10 +77,11 @@ def create_session(user_id, shown_event_list, session_id, page, kind):
     if session_id == "":
         session_id = uuid.uuid4().hex
 
-    shown_event_id_list = []
+    shown_event_id_list: list[int] = []
+    event_item: EventItem
     for event_item in shown_event_list:
         shown_event_id_list.append(event_item.id)
-    show_log = ShowLog(
+    show_log: ShowLog = ShowLog(
         user_id=user_id,
         action="SHOW",
         session_id=session_id,
@@ -84,7 +90,7 @@ def create_session(user_id, shown_event_list, session_id, page, kind):
         kind=kind,
         time=time.time(),
     )
-    queue_accepted = add_log_to_queue(show_log)
+    queue_accepted: bool = add_log_to_queue(show_log)
     if queue_accepted == False:
         return ""
     return session_id
@@ -97,12 +103,14 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
     # 1 part (12 sự kiện) của mục "Gợi ý cho bạn" ở trang chủ.
     #   part_number = 0: mở phiên mới, xếp sẵn cả danh sách gợi ý của phiên
     #   part_number > 0 (bấm "Xem thêm"): lấy tiếp 12 sự kiện trong danh sách đã xếp
-    now_time = time.time()
+    now_time: float = time.time()
 
     # --- Bước 1: bấm "Xem thêm" thì lấy danh sách đã xếp của phiên (dọn luôn phiên quá hạn) ---
-    feed_event_list = None
+    feed_event_list: list[EventItem] | None = None
+    feed_key: str
     if session_id != "" and part_number > 0:
         with feed_lock:
+            old_key: str
             for old_key in list(feed_last_used_by_key.keys()):
                 if now_time - feed_last_used_by_key[old_key] > SESSION_CLOSE_MINUTES * 60:
                     del feed_last_used_by_key[old_key]
@@ -119,11 +127,12 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
         # 2a. Điểm yêu thích của user (bảng user_event_scores). Khách chưa đăng nhập thì không có.
         #     Điểm giảm dần theo ngày: cứ DAYS_TO_HALF_SCORE ngày thì còn một nửa
         #     (ghi điểm bây giờ đè lên value của dòng vừa đọc, không lưu lại DB), rồi xếp điểm cao trước
-        score_list = []
+        score_list: list[UserEventScore] = []
         if user_id > 0:
             score_list = get_user_event_scores(user_id)
+        event_score: UserEventScore
         for event_score in score_list:
-            passed_days = (now_time - event_score["time"]) / SECONDS_PER_DAY
+            passed_days: float = (now_time - event_score["time"]) / SECONDS_PER_DAY
             if passed_days > 0:
                 event_score["value"] = event_score["value"] * 0.5 ** (passed_days / DAYS_TO_HALF_SCORE)
         score_list.sort(key=get_score_value, reverse=True)
@@ -133,27 +142,28 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
         #     - yêu thích (tối đa 6): điểm từ MIN_INTEREST_SCORE trở lên
         #     - gốc (tối đa 6) để tìm sự kiện giống: sự kiện yêu thích, hoặc mới mua vé.
         #       Trọng số = điểm / điểm cao nhất; mới mua vé thì trọng số 1.0 (thích rõ nhất)
-        highest_score = 1.0
+        highest_score: float = 1.0
         if len(score_list) > 0:
             if score_list[0]["value"] > 0:
                 highest_score = score_list[0]["value"]
 
-        hidden_event_id_list = []
-        favorite_score_by_event_id = {}
-        seed_event_id_list = []
-        seed_weight_list = []
+        hidden_event_id_list: list[int] = []  # không gợi ý lại
+        favorite_score_by_event_id: dict[int, float] = {}  # {id sự kiện: điểm yêu thích}
+        seed_event_id_list: list[int] = []  # sự kiện gốc để tìm sự kiện giống
+        seed_weight_list: list[float] = []  # trọng số của từng sự kiện gốc
+        event_id: int
         for event_score in score_list:
             event_id = event_score["event_id"]
-            score_now = event_score["value"]
+            score_now: float = event_score["value"]
 
-            already_bought = False
+            already_bought: bool = False
             if "bought" in event_score:
                 if event_score["bought"] == True:
                     already_bought = True
 
-            recently_bought = False
+            recently_bought: bool = False
             if "bought_time" in event_score:
-                days_since_bought = (now_time - event_score["bought_time"]) / SECONDS_PER_DAY
+                days_since_bought: float = (now_time - event_score["bought_time"]) / SECONDS_PER_DAY
                 if days_since_bought < BUY_MEMORY_DAYS:
                     recently_bought = True
 
@@ -172,13 +182,13 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
                     seed_weight_list.append(score_now / highest_score)
 
         # 2c. Sự kiện giống các sự kiện gốc (kho vector): {id sự kiện: độ giống}
-        similar_score_by_event_id = find_similar_events(seed_event_id_list, seed_weight_list)
+        similar_score_by_event_id: dict[int, float] = find_similar_events(seed_event_id_list, seed_weight_list)
 
         # 2d. Sự kiện hot / sắp diễn ra để lấp chỗ trống: {id sự kiện: điểm hot}
-        hot_score_by_event_id = find_hot_events(hidden_event_id_list, HOT_MIN_DAYS, FEED_MAX_EVENTS)
+        hot_score_by_event_id: dict[int, float] = find_hot_events(hidden_event_id_list, HOT_MIN_DAYS, FEED_MAX_EVENTS)
 
         # 2e. Ghép thứ tự: yêu thích, rồi giống, rồi hot. Bỏ sự kiện bị ẩn và sự kiện đã lấy
-        feed_event_id_list = []
+        feed_event_id_list: list[int] = []
         for event_id in favorite_score_by_event_id:
             feed_event_id_list.append(event_id)
         for event_id in similar_score_by_event_id:
@@ -191,6 +201,7 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
         # 2f. Thông tin hiển thị của các sự kiện chưa kết thúc (EventItem), giữ đúng thứ tự.
         #     Ghi thêm nguồn và điểm để frontend biết vì sao sự kiện được gợi ý
         feed_event_list = []
+        event_item: EventItem
         for event_item in get_not_ended_events_by_ids(feed_event_id_list):
             if len(feed_event_list) >= FEED_MAX_EVENTS:
                 break
@@ -212,10 +223,10 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
     with feed_lock:
         feed_event_list_by_key[feed_key] = feed_event_list
         feed_last_used_by_key[feed_key] = now_time
-    start_position = part_number * FEED_PAGE_SIZE
-    end_position = start_position + FEED_PAGE_SIZE
-    part_event_list = feed_event_list[start_position:end_position]
-    has_more = False
+    start_position: int = part_number * FEED_PAGE_SIZE
+    end_position: int = start_position + FEED_PAGE_SIZE
+    part_event_list: list[EventItem] = feed_event_list[start_position:end_position]
+    has_more: bool = False
     if end_position < len(feed_event_list):
         has_more = True
 
@@ -239,18 +250,20 @@ def search_events(user_id: int, query_text: str, top_k: int) -> SearchResponse:
     # Gemini lỗi (mất mạng, hết lượt) thì kết quả rỗng
 
     # --- Bước 1: sự kiện gần câu tìm nhất (kho vector): {id sự kiện: độ giống} ---
-    score_by_event_id = find_nearest_events(query_text, SEARCH_CANDIDATE_COUNT)
+    score_by_event_id: dict[int, float] = find_nearest_events(query_text, SEARCH_CANDIDATE_COUNT)
 
     # --- Bước 2: thông tin hiển thị của các sự kiện chưa kết thúc (EventItem), giữ thứ tự ---
-    event_id_list = []
+    event_id_list: list[int] = []
+    event_id: int
     for event_id in score_by_event_id:
         event_id_list.append(event_id)
-    not_ended_event_list = get_not_ended_events_by_ids(event_id_list)
+    not_ended_event_list: list[EventItem] = get_not_ended_events_by_ids(event_id_list)
 
     # --- Bước 3: bỏ sự kiện không liên quan: điểm thấp, hoặc kém xa sự kiện đứng đầu ---
-    result_event_list = []
+    result_event_list: list[EventItem] = []
+    event_item: EventItem
     if len(not_ended_event_list) > 0:
-        min_score = score_by_event_id[not_ended_event_list[0].id] - SEARCH_MAX_GAP
+        min_score: float = score_by_event_id[not_ended_event_list[0].id] - SEARCH_MAX_GAP
         if min_score < SEARCH_MIN_SCORE:
             min_score = SEARCH_MIN_SCORE
         for event_item in not_ended_event_list:
@@ -261,7 +274,7 @@ def search_events(user_id: int, query_text: str, top_k: int) -> SearchResponse:
                 result_event_list.append(event_item)
 
     # --- Bước 4: ghi log phiên tìm kiếm (bấm vào kết quả được cộng điểm), trả về SearchResponse ---
-    session_id = create_session(user_id, result_event_list, "", 0, "SEARCH")
+    session_id: str = create_session(user_id, result_event_list, "", 0, "SEARCH")
     return SearchResponse(query=query_text, session_id=session_id, event_list=result_event_list)
 
 
@@ -270,19 +283,21 @@ def search_events(user_id: int, query_text: str, top_k: int) -> SearchResponse:
 
 def get_similar_events(user_id: int, event_id: int, top_k: int) -> RecommendResponse:
     # Mục "Có thể bạn cũng thích" ở trang chi tiết. Sự kiện chưa có vector thì danh sách rỗng
-    score_by_event_id = find_similar_events([event_id], [1.0])
-    candidate_event_id_list = []
+    score_by_event_id: dict[int, float] = find_similar_events([event_id], [1.0])
+    candidate_event_id_list: list[int] = []
+    similar_event_id: int
     for similar_event_id in score_by_event_id:
         if len(candidate_event_id_list) >= RELATED_CANDIDATE_COUNT:
             break
         candidate_event_id_list.append(similar_event_id)
 
-    result_event_list = []
+    result_event_list: list[EventItem] = []
+    event_item: EventItem
     for event_item in get_not_ended_events_by_ids(candidate_event_id_list):
         if len(result_event_list) >= top_k:
             break
         event_item.similarity = round(score_by_event_id[event_item.id], 5)
         result_event_list.append(event_item)
 
-    session_id = create_session(user_id, result_event_list, "", 0, "RECOMMEND")
+    session_id: str = create_session(user_id, result_event_list, "", 0, "RECOMMEND")
     return RecommendResponse(user_id=user_id, session_id=session_id, event_list=result_event_list)

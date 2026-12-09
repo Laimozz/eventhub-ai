@@ -114,13 +114,13 @@ EVENT_TEXT_SQL = """
 """
 
 
-def get_all_event_texts():
+def get_all_event_texts() -> list[dict]:
     # Lấy nội dung của tất cả sự kiện để đổi thành vector (tạo lại toàn bộ kho vector)
     sql = EVENT_TEXT_SQL + " GROUP BY e.id, c.name, v.city, v.address, u.full_name, u.email ORDER BY e.id"
     return run_query(sql, {})
 
 
-def get_event_text(event_id):
+def get_event_text(event_id: int) -> dict | None:
     # Lấy nội dung của 1 sự kiện để đổi thành vector.
     # Sự kiện không còn trong DB (đã bị xóa) thì trả về None
     sql = (
@@ -139,7 +139,7 @@ def get_event_text(event_id):
 # Sửa nhiều lần liên tiếp thì trigger gộp lại thành 1 thư.
 
 
-def get_unread_event_changes(limit):
+def get_unread_event_changes(limit: int) -> list[dict]:
     # Lấy các thư chưa đọc (status = PENDING), thư cũ trước
     sql = """
     SELECT event_id, updated_at
@@ -151,7 +151,7 @@ def get_unread_event_changes(limit):
     return run_query(sql, {"limit": limit})
 
 
-def mark_event_change_read(event_id, updated_at):
+def mark_event_change_read(event_id: int, updated_at: object) -> None:
     # Đánh dấu 1 thư là đã đọc (status = PROCESSED).
     # Chỉ đánh dấu nếu updated_at chưa đổi: nếu sự kiện bị sửa thêm
     # lần nữa trong lúc đang tạo vector thì thư vẫn là chưa đọc,
@@ -164,7 +164,7 @@ def mark_event_change_read(event_id, updated_at):
     run_update(sql, {"event_id": event_id, "updated_at": updated_at})
 
 
-def count_unread_event_changes():
+def count_unread_event_changes() -> int:
     # Đếm số thư chưa đọc (số sự kiện đang chờ tạo lại vector)
     sql = "SELECT COUNT(*) AS unread_count FROM event_ai_sync_logs WHERE status = 'PENDING'"
     row_list = run_query(sql, {})

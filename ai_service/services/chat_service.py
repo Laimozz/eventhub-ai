@@ -25,7 +25,10 @@ from ai.llm_client import ask_llm_for_sql
 from ai.sql_guard import check_sql_is_select
 
 # từ file: dto/chat_dto.py - dữ liệu trả cho frontend
-from dto.chat_dto import ChatResponse, MessageItem, MessagePageResponse, SavedAnswer
+from dto.chat_dto import ChatResponse, MessageItem, MessagePageResponse, SavedAnswer, ChatQuota, SqlAnswer
+
+# từ file: models/chat_model.py - bảng ai_conversations, ai_messages
+from models.chat_model import AiConversation, AiMessage
 
 # ====== Hằng số chỉ dùng trong file này ======
 CHAT_PAGE_SIZE = 20  # mỗi lần cuộn lên lấy 20 tin nhắn
@@ -35,11 +38,11 @@ MAX_SUGGESTION_LENGTH = 80  # nút gợi ý dài quá thì bỏ
 VIEW_LIST = ["cards", "number", "table"]
 
 
-def make_message_item(ai_message):
+def make_message_item(ai_message: AiMessage) -> MessageItem:
     # Đổi 1 dòng ai_messages thành MessageItem để hiện lên màn hình.
     # Câu trả lời của AI được lưu dạng JSON: tách ra câu chữ (content) và phần kèm theo (answer).
     # Tin nhắn chỉ có chữ (câu hỏi, hoặc JSON hỏng) thì answer = None
-    plain_message = MessageItem(
+    plain_message: MessageItem = MessageItem(
         id=ai_message.id, role=ai_message.role, content=ai_message.content,
         created_at=ai_message.created_at, answer=None,
     )
@@ -48,9 +51,9 @@ def make_message_item(ai_message):
     if ai_message.content.startswith("{") == False:
         return plain_message
     try:
-        saved_data = json.loads(ai_message.content)
+        saved_data: dict = json.loads(ai_message.content)
         # Tin nhắn cũ có thể chưa có các trường cách hiện: lấy giá trị mặc định
-        saved_answer = SavedAnswer(
+        saved_answer: SavedAnswer = SavedAnswer(
             type=saved_data["type"],
             sql=saved_data["sql"],
             rows=saved_data["rows"],
@@ -60,7 +63,7 @@ def make_message_item(ai_message):
             follow_up=saved_data.get("follow_up", ""),
             suggestions=saved_data.get("suggestions", []),
         )
-        answer_text = saved_data["message"]
+        answer_text: str = saved_data["message"]
     except (ValueError, KeyError):
         return plain_message
     return MessageItem(
@@ -69,7 +72,7 @@ def make_message_item(ai_message):
     )
 
 
-def make_short_response(conversation_id, response_type, message):
+def make_short_response(conversation_id: int, response_type: str, message: str) -> ChatResponse:
     # Câu trả lời không có kết quả SQL (hết token, không tìm thấy cuộc trò chuyện)
     return ChatResponse(
         conversation_id=conversation_id, type=response_type, message=message, sql="", rows=[],
@@ -80,11 +83,13 @@ def make_short_response(conversation_id, response_type, message):
 # ================= UC: CHAT VỚI TRỢ LÝ DỮ LIỆU AI =================
 
 
-def answer_question(organizer_id, conversation_id, question, model_name):
+def answer_question(
+    organizer_id: int, conversation_id: int, question: str, model_name: str
+) -> ChatResponse:
     # 1 câu hỏi của nhà tổ chức. conversation_id = 0 là bắt đầu cuộc trò chuyện mới
 
     # --- Bước 1: còn token trong tháng không ---
-    quota = get_token_quota(organizer_id)
+    quota: ChatQuota = get_token_quota(organizer_id)
     if quota.remaining_tokens <= 0:
         return make_short_response(
             conversation_id, "quota_exceeded",
@@ -92,6 +97,7 @@ def answer_question(organizer_id, conversation_id, question, model_name):
         )
 
     # --- Bước 2: cuộc trò chuyện: chưa có thì tạo mới, có rồi thì phải là của mình ---
+    conversation: AiConversation | None
     if conversation_id <= 0:
         conversation = create_conversation(organizer_id, question[:CHAT_TITLE_LENGTH])
     else:
@@ -101,13 +107,14 @@ def answer_question(organizer_id, conversation_id, question, model_name):
 
     # --- Bước 3: vài tin nhắn gần nhất làm ngữ cảnh cho Gemini. Với câu trả lời cũ, gửi kèm
     #     câu SQL đã chạy (để hiểu "xem thêm") và câu AI đã hỏi tiếp (để hiểu "có" là trả lời gì) ---
-    history_list = []
+    history_list: list[dict[str, str]] = []  # [{"role": "user"/"assistant", "content": câu chữ}]
+    ai_message: AiMessage
     for ai_message in get_recent_messages(conversation.id, 0, LLM_HISTORY_COUNT):
-        old_message = make_message_item(ai_message)
-        history_text = old_message.content
+        old_message: MessageItem = make_message_item(ai_message)
+        history_text: str = old_message.content
         if old_message.answer is not None:
             if old_message.answer.sql != "":
-                row_count = len(old_message.answer.rows)
+                row_count: int = len(old_message.answer.rows)
                 history_text = history_text + " (SQL đã chạy, ra " + str(row_count) + " dòng: "
                 history_text = history_text + old_message.answer.sql + ")"
             if old_message.answer.follow_up != "":
@@ -115,16 +122,16 @@ def answer_question(organizer_id, conversation_id, question, model_name):
         history_list.append({"role": old_message.role, "content": history_text})
 
     # --- Bước 4: hỏi Gemini: viết SQL / hỏi lại / từ chối ---
-    sql_answer = ask_llm_for_sql(question, history_list, model_name)
+    sql_answer: SqlAnswer = ask_llm_for_sql(question, history_list, model_name)
     sql_answer.sql = sql_answer.sql.strip()
     while sql_answer.sql.endswith(";"):
         sql_answer.sql = sql_answer.sql[:-1].strip()
 
     # --- Bước 5: Gemini viết SQL thì kiểm tra chỉ là 1 câu SELECT, rồi chạy bằng tài khoản
     #     ai_readonly (DB tự lọc theo nhà tổ chức nhờ Row Level Security) ---
-    row_list = []
-    query_status = sql_answer.type.upper()  # CLARIFY / REFUSE khi không có SQL để chạy
-    error_text = ""
+    row_list: list[dict] = []  # bảng kết quả: mỗi dòng {tên cột: giá trị}
+    query_status: str = sql_answer.type.upper()  # OK / BLOCKED / SQL_ERROR / CLARIFY / REFUSE
+    error_text: str = ""
     if sql_answer.type == "sql":
         error_text = check_sql_is_select(sql_answer.sql)
         if error_text != "":
@@ -140,8 +147,8 @@ def answer_question(organizer_id, conversation_id, question, model_name):
 
     # --- Bước 6: câu nói với nhà tổ chức và cách hiện kết quả.
     #     AI đã chọn cách hiện, ở đây kiểm tra lại cho hợp với bảng kết quả ---
-    message = sql_answer.message
-    follow_up = sql_answer.follow_up.strip()
+    message: str = sql_answer.message
+    follow_up: str = sql_answer.follow_up.strip()
     if sql_answer.type == "clarify":
         message = sql_answer.clarify_question
     if query_status == "BLOCKED":
@@ -151,18 +158,19 @@ def answer_question(organizer_id, conversation_id, question, model_name):
         message = "Mình chưa lấy được dữ liệu, bạn thử hỏi cách khác nhé."
         follow_up = ""
 
-    column_name_list = []
+    column_name_list: list[str] = []
+    column_name: str
     if len(row_list) > 0:
         for column_name in row_list[0]:
             column_name_list.append(column_name)
-    title_column = ""
+    title_column: str = ""
     if sql_answer.title_column in column_name_list:
         title_column = sql_answer.title_column
-    image_column = ""
+    image_column: str = ""
     if sql_answer.image_column in column_name_list:
         image_column = sql_answer.image_column
 
-    view = sql_answer.view
+    view: str = sql_answer.view
     if sql_answer.type != "sql":
         view = "none"
     elif view not in VIEW_LIST:
@@ -172,14 +180,15 @@ def answer_question(organizer_id, conversation_id, question, model_name):
     elif view == "cards" and title_column == "":
         view = "table"
 
-    suggestion_list = []
+    suggestion_list: list[str] = []
+    suggestion: str
     for suggestion in sql_answer.suggestions:
-        clean_suggestion = suggestion.strip()
+        clean_suggestion: str = suggestion.strip()
         if clean_suggestion != "" and len(clean_suggestion) <= MAX_SUGGESTION_LENGTH:
             if len(suggestion_list) < MAX_SUGGESTIONS:
                 suggestion_list.append(clean_suggestion)
 
-    chat_response = ChatResponse(
+    chat_response: ChatResponse = ChatResponse(
         conversation_id=conversation.id,
         type=sql_answer.type,
         message=message,
@@ -197,15 +206,18 @@ def answer_question(organizer_id, conversation_id, question, model_name):
     return chat_response
 
 
-def get_chat_messages(organizer_id, conversation_id, before_id):
+def get_chat_messages(
+    organizer_id: int, conversation_id: int, before_id: int
+) -> MessagePageResponse | None:
     # Tin nhắn để hiện lên màn hình (cuộn lên thì truyền before_id = id tin cũ nhất đang hiện).
     # Cuộc trò chuyện không phải của nhà tổ chức này thì trả về None
     if get_conversation(conversation_id, organizer_id) is None:
         return None
-    message_list = []
+    message_list: list[MessageItem] = []
+    ai_message: AiMessage
     for ai_message in get_recent_messages(conversation_id, before_id, CHAT_PAGE_SIZE):
         message_list.append(make_message_item(ai_message))
-    has_more = False
+    has_more: bool = False
     if len(message_list) == CHAT_PAGE_SIZE:
         has_more = True  # lấy đủ 1 trang thì có thể vẫn còn tin cũ hơn
     return MessagePageResponse(

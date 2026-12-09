@@ -24,7 +24,7 @@ QUEUE_MAX_SIZE = 10000  # đầy thì API trả lỗi 503, tránh tràn RAM
 FLUSH_SECONDS = 2  # hoặc sau 2 giây (nếu có log chờ) thì ghi file
 
 # Hàng đợi nằm trên RAM (hàm thư viện queue: tạo hàng đợi có giới hạn)
-log_queue = queue.Queue(maxsize=QUEUE_MAX_SIZE)
+log_queue: queue.Queue[ActionLog | ShowLog] = queue.Queue(maxsize=QUEUE_MAX_SIZE)
 
 
 def add_log_to_queue(log_data: ActionLog | ShowLog) -> bool:
@@ -41,12 +41,12 @@ def add_log_to_queue(log_data: ActionLog | ShowLog) -> bool:
 stop_event = threading.Event()
 
 
-def save_batch_to_files(batch_list: list[ActionLog | ShowLog]):
+def save_batch_to_files(batch_list: list[ActionLog | ShowLog]) -> None:
     # Nhận 1 lô log, chia theo user_id thành NUMBER_OF_PART phần, mỗi phần ghi 1 file.
     # Mỗi dòng trong file là 1 log dạng JSON (cấu trúc ở dto/log_dto.py)
 
     # --- Bước 1: tạo sẵn các danh sách rỗng, mỗi danh sách là phần việc của 1 thread ---
-    part_list = []
+    part_list: list[list[ActionLog | ShowLog]] = []  # phần việc của từng thread
     for part_number in range(NUMBER_OF_PART):
         part_list.append([])
 

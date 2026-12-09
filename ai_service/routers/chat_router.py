@@ -30,9 +30,11 @@ from schemas.chat_schema import (
 from services.chat_service import (
     answer_question,
     get_chat_messages,
-    get_chat_conversations,
-    get_remaining_quota,
+    CHAT_PAGE_SIZE,
 )
+
+# từ file: repositories/chat_repository.py - hạn mức token (ChatQuota), danh sách cuộc trò chuyện
+from repositories.chat_repository import get_token_quota, get_conversations
 
 # ====== Hằng số chỉ dùng trong file này ======
 ALLOWED_LLM_MODEL_LIST = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
@@ -60,14 +62,14 @@ def chat(chat_input: ChatInput, organizer_id: int = Depends(get_current_organize
 @router.get("/chat/conversations", response_model=ConversationListResponse)
 def chat_conversations(organizer_id: int = Depends(get_current_organizer)):
     # Danh sách cuộc trò chuyện (cột bên trái màn hình chat)
-    return {"conversation_list": get_chat_conversations(organizer_id)}
+    return {"conversation_list": get_conversations(organizer_id, CHAT_PAGE_SIZE)}
 
 
 @router.get("/chat/quota", response_model=ChatQuota)
 def chat_quota(organizer_id: int = Depends(get_current_organizer)):
     # Số token còn lại trong tháng,
     # để frontend hiện "Còn X token" hoặc nút "Mua thêm gói"
-    return get_remaining_quota(organizer_id)
+    return get_token_quota(organizer_id)
 
 
 @router.get("/chat/{conversation_id}/messages", response_model=MessagePageResponse)

@@ -31,7 +31,6 @@ from schemas.score_schema import UserScoreData, UserEventScore, SessionData
 
 # từ file: repositories/score_repository.py - tạo bảng, đọc / ghi điểm của nhiều user
 from repositories.score_repository import (
-    create_score_tables,
     read_user_score_data_list,
     make_score_row_dict,
     save_score_changes,
@@ -173,11 +172,6 @@ def get_user_scores(user_id: int, now_time: float) -> list[UserEventScore]:
 
 
 # ================= WORKER TÍNH ĐIỂM TỪ LOG =================
-
-
-def prepare_score_tables() -> None:
-    # Tạo bảng điểm trong DB nếu chưa có (worker gọi 1 lần lúc bật)
-    create_score_tables()
 
 
 def read_many_user_scores(

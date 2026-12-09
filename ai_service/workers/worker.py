@@ -33,10 +33,9 @@ from config import (
 from schemas.log_schema import ActionLog, ShowLog
 from schemas.score_schema import UserScoreData
 
-# từ file: services/score_service.py - tạo bảng điểm, đọc / ghi điểm nhiều user,
+# từ file: services/score_service.py - đọc / ghi điểm nhiều user,
 # cập nhật điểm từ log
 from services.score_service import (
-    prepare_score_tables,
     read_many_user_scores,
     save_many_user_scores,
     update_user_with_logs,
@@ -44,6 +43,9 @@ from services.score_service import (
 
 # từ file: workers/log_printer.py - tính điểm và in từng log ra màn hình cho dễ đọc khi trình bày
 from workers.log_printer import update_user_and_describe, print_batch
+
+# từ file: repositories/score_repository.py - tạo bảng điểm nếu chưa có (gọi 1 lần lúc bật)
+from repositories.score_repository import create_score_tables
 
 # ====== Hằng số chỉ dùng trong file này ======
 WORKER_SLEEP_SECONDS = 1  # thread nghỉ bao lâu khi không có file để xử lý
@@ -226,7 +228,7 @@ def worker_loop(part_number):
 if __name__ == "__main__":
     make_folders()
     # Tạo bảng điểm trong DB nếu chưa có
-    prepare_score_tables()
+    create_score_tables()
 
     # Bật NUMBER_OF_PART thread, mỗi thread lo 1 phần
     for part_number in range(NUMBER_OF_PART):

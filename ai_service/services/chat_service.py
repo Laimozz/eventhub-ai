@@ -12,7 +12,6 @@ from repositories.chat_repository import (
     get_token_quota,
     create_conversation,
     get_conversation,
-    get_conversations,
     get_messages_before,
     save_message,
     run_llm_sql,
@@ -142,11 +141,6 @@ def answer_question(organizer_id, conversation_id, question, model_name):
     return chat_response
 
 
-def get_remaining_quota(organizer_id):
-    # Hạn mức token tháng này (GET /chat/quota)
-    return get_token_quota(organizer_id)
-
-
 def get_chat_messages(organizer_id, conversation_id, before_id):
     # Tin nhắn để hiện lên màn hình (cuộn lên thì truyền before_id = id tin cũ nhất đang hiện).
     # Trả về None nếu cuộc trò chuyện không phải của nhà tổ chức này
@@ -156,8 +150,3 @@ def get_chat_messages(organizer_id, conversation_id, before_id):
     # Lấy đủ 1 trang thì có thể vẫn còn tin cũ hơn
     has_more = len(message_list) == CHAT_PAGE_SIZE
     return {"conversation_id": conversation_id, "message_list": message_list, "has_more": has_more}
-
-
-def get_chat_conversations(organizer_id):
-    # Danh sách cuộc trò chuyện của nhà tổ chức
-    return get_conversations(organizer_id, CHAT_PAGE_SIZE)

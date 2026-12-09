@@ -136,10 +136,6 @@ def get_status():
     return {"available": os.getenv("GEMINI_API_KEY", "") != ""}
 
 
-def list_conversations(user_id, role):
-    return repo.get_conversations(user_id, role, ASSISTANT_CONVERSATION_LIST_SIZE)
-
-
 def get_conversation_detail(user_id, role, conversation_id):
     conversation = repo.get_conversation(conversation_id, user_id, role)
     if conversation is None:

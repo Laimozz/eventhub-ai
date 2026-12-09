@@ -26,6 +26,9 @@ from config import CHAT_MAX_QUESTION_LENGTH
 # từ file: services/assistant_service.py - nghiệp vụ trợ lý
 from services import assistant_service
 
+# từ file: repositories/assistant_repository.py - danh sách cuộc trò chuyện của trợ lý
+from repositories import assistant_repository
+
 router = APIRouter(prefix="/assistant")
 
 
@@ -62,7 +65,9 @@ def assistant_conversations(user: tuple = Depends(get_current_user_and_role)):
     error = check_role(user[1])
     if error is not None:
         return error
-    return assistant_service.list_conversations(user[0], user[1])
+    return assistant_repository.get_conversations(
+        user[0], user[1], assistant_service.ASSISTANT_CONVERSATION_LIST_SIZE
+    )
 
 
 @router.get("/conversations/{conversation_id}")

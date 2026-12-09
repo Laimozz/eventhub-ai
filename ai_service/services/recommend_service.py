@@ -34,8 +34,8 @@ from ai.vector_store import find_similar_events, find_nearest_events
 # từ file: ai/gemini_embedding.py - đổi câu tìm kiếm thành vector
 from ai.gemini_embedding import convert_query_to_vector
 
-# từ file: schemas/recommend_schema.py - sự kiện kèm điểm
-from schemas.recommend_schema import EventMatch
+# từ file: schemas/recommend_schema.py - sự kiện kèm điểm, kết quả 1 part gợi ý
+from schemas.recommend_schema import EventMatch, FeedResponse
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Mục "Gợi ý cho bạn": mỗi part (1 lần hiện) FEED_PAGE_SIZE = 12 sự kiện.
@@ -76,7 +76,7 @@ def get_feed_page(user_id, session_id, part_of_sections, now_time):
     # 1 part của mục "Gợi ý cho bạn".
     #   part_of_sections = 0 (hoặc phiên đã hết hạn): mở phiên mới, xếp sẵn cả danh sách gợi ý
     #   part_of_sections = n: lấy 12 sự kiện thứ n của danh sách đã xếp
-    # Trả về (mã phiên, part trả về, list EventItem của part, còn part sau không)
+    # Trả về: FeedResponse (mã phiên, part trả về, list EventItem của part, còn part sau không)
 
     # --- Bước 1: lấy phiên đang có trong bộ nhớ tạm (dọn luôn các phiên quá hạn) ---
     feed_data = None
@@ -156,7 +156,13 @@ def get_feed_page(user_id, session_id, part_of_sections, now_time):
     start = part_of_sections * FEED_PAGE_SIZE
     part_event_list = feed_data["event_list"][start:start + FEED_PAGE_SIZE]
     has_more = start + FEED_PAGE_SIZE < len(feed_data["event_list"])
-    return session_id, part_of_sections, part_event_list, has_more
+    return FeedResponse(
+        user_id=user_id,
+        session_id=session_id,
+        part=part_of_sections,
+        has_more=has_more,
+        event_list=part_event_list,
+    )
 
 
 # ================= SỰ KIỆN GIỐNG 1 SỰ KIỆN (trang chi tiết) =================

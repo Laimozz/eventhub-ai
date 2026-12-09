@@ -187,13 +187,9 @@ def suggest_feed(
     #   bấm "Xem thêm": gọi lại với part_of_sections + 1 và session_id vừa nhận
     # Mỗi part ghi 1 log SHOW vào cùng phiên (kind FEED). Số part dùng để trừ điểm lấy từ
     # log SHOW do server ghi, không tin số client gửi
-    session_id, part, event_list, has_more = get_feed_page(
-        user_id, session_id, part_of_sections, time.time()
-    )
-    create_session(user_id, event_list, session_id, part, "FEED")
-    return FeedResponse(
-        user_id=user_id, session_id=session_id, part=part, has_more=has_more, event_list=event_list
-    )
+    feed = get_feed_page(user_id, session_id, part_of_sections, time.time())
+    create_session(user_id, feed.event_list, feed.session_id, feed.part, "FEED")
+    return feed
 
 
 @router.get(

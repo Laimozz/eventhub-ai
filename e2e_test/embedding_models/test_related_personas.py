@@ -200,7 +200,7 @@ def main():
 
         # --- Bước 2: gọi đúng hàm của API /recommend/feed, chấm các sự kiện "giống" ở part 0
         # (6 sự kiện giống các sự kiện user thích nhất) theo chủ đề ---
-        feed_list = get_feed_page(user_id, "", 0, NOW_TIME)[2]
+        feed_list = get_feed_page(user_id, "", 0, NOW_TIME).event_list
         related_list = [event for event in feed_list if event.feedSource == "similar"][:TOP_K]
         hit = 0
         print()

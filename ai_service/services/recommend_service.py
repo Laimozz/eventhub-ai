@@ -25,6 +25,9 @@ from config import (
 # từ file: services/score_service.py - điểm yêu thích của user
 from services.score_service import get_user_scores
 
+# từ file: schemas/score_schema.py - điểm yêu thích của 1 sự kiện
+from schemas.score_schema import UserEventScore
+
 # từ file: repositories/event_repository.py - thông tin hiển thị, sự kiện hot
 from repositories.event_repository import get_not_ended_events_by_ids, find_hot_events
 
@@ -35,7 +38,7 @@ from ai.vector_store import find_similar_events, find_nearest_events
 from ai.gemini_embedding import convert_query_to_vector
 
 # từ file: schemas/recommend_schema.py - sự kiện kèm điểm, kết quả 1 part gợi ý
-from schemas.recommend_schema import EventMatch, FeedResponse
+from schemas.recommend_schema import EventItem, EventMatch, FeedResponse, FeedSession
 
 # ====== Hằng số chỉ dùng trong file này ======
 # Mục "Gợi ý cho bạn": mỗi part (1 lần hiện) FEED_PAGE_SIZE = 12 sự kiện.
@@ -63,30 +66,32 @@ SEARCH_CANDIDATE_COUNT = 50
 SEARCH_MIN_SCORE = 0.63
 SEARCH_MAX_GAP = 0.08
 
-# Bộ nhớ tạm của mục "Gợi ý cho bạn": session_id -> dữ liệu phiên, tự xóa sau
+# Bộ nhớ tạm của mục "Gợi ý cho bạn": session_id -> FeedSession, tự xóa sau
 # SESSION_CLOSE_MINUTES phút không dùng. Chạy nhiều process / nhiều máy thì đổi sang Redis.
-feed_cache = {}
+feed_cache: dict[str, FeedSession] = {}
 feed_cache_lock = threading.Lock()
 
 
 # ================= GỢI Ý CHO BẠN =================
 
 
-def get_feed_page(user_id, session_id, part_of_sections, now_time):
+def get_feed_page(
+    user_id: int, session_id: str, part_of_sections: int, now_time: float
+) -> FeedResponse:
     # 1 part của mục "Gợi ý cho bạn".
     #   part_of_sections = 0 (hoặc phiên đã hết hạn): mở phiên mới, xếp sẵn cả danh sách gợi ý
     #   part_of_sections = n: lấy 12 sự kiện thứ n của danh sách đã xếp
     # Trả về: FeedResponse (mã phiên, part trả về, list EventItem của part, còn part sau không)
 
     # --- Bước 1: lấy phiên đang có trong bộ nhớ tạm (dọn luôn các phiên quá hạn) ---
-    feed_data = None
+    feed_data: FeedSession | None = None
     if session_id != "" and part_of_sections > 0:
         with feed_cache_lock:
             for old_session_id in list(feed_cache):
-                if now_time - feed_cache[old_session_id]["time"] > SESSION_CLOSE_MINUTES * 60:
+                if now_time - feed_cache[old_session_id].time > SESSION_CLOSE_MINUTES * 60:
                     del feed_cache[old_session_id]
             feed_data = feed_cache.get(session_id)
-        if feed_data is not None and feed_data["user_id"] != user_id:
+        if feed_data is not None and feed_data.user_id != user_id:
             feed_data = None
 
     # --- Bước 2: chưa có phiên thì mở phiên mới ---
@@ -97,16 +102,16 @@ def get_feed_page(user_id, session_id, part_of_sections, now_time):
         # 2a. Điểm yêu thích của user (khách chưa đăng nhập thì không có), chia ra:
         #     - sự kiện bị ẩn: điểm âm rõ (hay bị lướt qua) hoặc đã mua
         #     - sự kiện yêu thích: đủ điểm, hoặc mới mua; trọng số = điểm / điểm cao nhất
-        score_list = []
+        score_list: list[UserEventScore] = []
         if user_id > 0:
             score_list = get_user_scores(user_id, now_time)
         highest_score = 1.0
         if len(score_list) > 0 and score_list[0]["value"] > 0:
             highest_score = score_list[0]["value"]
-        hide_id_list = []
-        favorite_list = []  # EventMatch nguồn "favorite", điểm = điểm yêu thích
-        seed_id_list = []  # sự kiện gốc để tìm sự kiện giống
-        weight_list = []
+        hide_id_list: list[int] = []  # id sự kiện không gợi ý lại
+        favorite_list: list[EventMatch] = []  # nguồn "favorite", score = điểm yêu thích
+        seed_id_list: list[int] = []  # id sự kiện gốc để tìm sự kiện giống (tối đa 6)
+        weight_list: list[float] = []  # trọng số của từng sự kiện gốc, cùng thứ tự seed_id_list
         for event_score in score_list:
             bought = event_score.get("bought", False)
             recently_bought = (
@@ -124,38 +129,38 @@ def get_feed_page(user_id, session_id, part_of_sections, now_time):
                 weight_list.append(1.0 if recently_bought else event_score["value"] / highest_score)
 
         # 2b. Sự kiện giống các sự kiện gốc (kho vector Gemini)
-        similar_list = find_similar_events(seed_id_list, weight_list)
+        similar_list: list[EventMatch] = find_similar_events(seed_id_list, weight_list)
 
         # 2c. Sự kiện hot / sắp diễn ra để lấp chỗ trống
-        hot_list = find_hot_events(hide_id_list, HOT_MIN_DAYS, FEED_MAX_PARTS * FEED_PAGE_SIZE)
+        hot_list: list[EventMatch] = find_hot_events(hide_id_list, HOT_MIN_DAYS, FEED_MAX_PARTS * FEED_PAGE_SIZE)
 
         # 2d. Xếp danh sách: 6 sự kiện yêu thích, rồi sự kiện giống, rồi sự kiện hot
         #     (không lặp sự kiện, bỏ sự kiện bị ẩn)
-        match_list = []
-        used_id_set = set(hide_id_list)
+        match_list: list[EventMatch] = []
+        used_id_set: set[int] = set(hide_id_list)  # id đã nhận hoặc bị ẩn, để bỏ trùng
         for match in favorite_list[:FEED_FAVORITE_PER_PAGE] + similar_list + hot_list:
             if match.event_id not in used_id_set:
                 match_list.append(match)
                 used_id_set.add(match.event_id)
 
         # 2e. Thông tin hiển thị (EventItem) của các sự kiện chưa kết thúc, kèm nguồn và điểm
-        match_by_id = {match.event_id: match for match in match_list}
-        event_list = get_not_ended_events_by_ids([match.event_id for match in match_list])
+        match_by_id: dict[int, EventMatch] = {match.event_id: match for match in match_list}
+        event_list: list[EventItem] = get_not_ended_events_by_ids([match.event_id for match in match_list])
         event_list = event_list[: FEED_MAX_PARTS * FEED_PAGE_SIZE]
         for event_item in event_list:
             match = match_by_id[event_item.id]
             event_item.feedSource = match.source
             if match.source in SCORE_FIELD_BY_SOURCE:
                 setattr(event_item, SCORE_FIELD_BY_SOURCE[match.source], round(match.score, 5))
-        feed_data = {"user_id": user_id, "time": now_time, "event_list": event_list}
+        feed_data = FeedSession(user_id=user_id, time=now_time, event_list=event_list)
 
     # --- Bước 3: lấy part được xin, lưu lại phiên ---
-    feed_data["time"] = now_time
+    feed_data.time = now_time
     with feed_cache_lock:
         feed_cache[session_id] = feed_data
     start = part_of_sections * FEED_PAGE_SIZE
-    part_event_list = feed_data["event_list"][start:start + FEED_PAGE_SIZE]
-    has_more = start + FEED_PAGE_SIZE < len(feed_data["event_list"])
+    part_event_list = feed_data.event_list[start:start + FEED_PAGE_SIZE]
+    has_more = start + FEED_PAGE_SIZE < len(feed_data.event_list)
     return FeedResponse(
         user_id=user_id,
         session_id=session_id,
@@ -168,7 +173,7 @@ def get_feed_page(user_id, session_id, part_of_sections, now_time):
 # ================= SỰ KIỆN GIỐNG 1 SỰ KIỆN (trang chi tiết) =================
 
 
-def get_similar_events(event_id, top_k):
+def get_similar_events(event_id: int, top_k: int) -> list[EventItem]:
     # Sự kiện giống 1 sự kiện (mục "Có thể bạn cũng thích" ở trang chi tiết sự kiện).
     # Sự kiện chưa có vector (vừa tạo) thì list rỗng
     match_list = find_similar_events([event_id], [1.0])[:RELATED_CANDIDATE_COUNT]
@@ -182,7 +187,7 @@ def get_similar_events(event_id, top_k):
 # ================= TÌM KIẾM BẰNG MÔ TẢ =================
 
 
-def get_events_by_text(text, top_k):
+def get_events_by_text(text: str, top_k: int) -> list[EventItem]:
     # Tìm sự kiện CHƯA KẾT THÚC theo nghĩa của câu người dùng gõ (vector Gemini):
     # "nhạc sống cuối tuần" vẫn ra "live concert" dù không trùng chữ nào.
     # Trả về list EventItem kèm độ giống (searchScore). Gemini lỗi (mất mạng, hết quota) thì list rỗng

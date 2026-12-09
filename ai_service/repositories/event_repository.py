@@ -17,7 +17,7 @@ ACTIVE_EVENT_STATUS_LIST = ["APPROVED", "ONGOING"]
 # Giá trị do người dùng gửi lên luôn truyền qua tham số %(...)s, không bao giờ ghép vào chuỗi.
 
 
-def get_not_ended_events_by_ids(event_id_list):
+def get_not_ended_events_by_ids(event_id_list: list[int]) -> list[EventItem]:
     # Lấy thông tin để hiển thị của các sự kiện CHƯA KẾT THÚC,
     # giữ đúng thứ tự trong event_id_list. Trả về list EventItem
     if len(event_id_list) == 0:
@@ -157,7 +157,7 @@ def count_unread_event_changes():
     return row_list[0]["unread_count"]
 
 
-def find_hot_events(skip_event_id_list, min_days, limit):
+def find_hot_events(skip_event_id_list: list[int], min_days: float, limit: int) -> list[EventMatch]:
     # Sự kiện CHƯA KẾT THÚC để lấp chỗ trống trong mục "Gợi ý cho bạn" (khách chưa đăng nhập,
     # user chưa có sự kiện yêu thích, hoặc đã hết sự kiện giống):
     #   - sự kiện hot trước: điểm hot = số vé đã bán / số ngày đã mở bán (ít nhất min_days ngày)

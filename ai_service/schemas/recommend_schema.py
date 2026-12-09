@@ -82,6 +82,14 @@ class FeedResponse(BaseModel):
     event_list: list[EventItem]
 
 
+class FeedSession(BaseModel):
+    # 1 phiên "Gợi ý cho bạn" giữ trong bộ nhớ tạm (feed_cache), xếp sẵn lúc mở phiên.
+    # Bấm "Xem thêm" chỉ cắt tiếp 12 sự kiện trong event_list, không tính lại.
+    user_id: int  # chủ phiên (người khác gửi session_id này thì không dùng được)
+    time: float  # lần dùng gần nhất (giây), quá SESSION_CLOSE_MINUTES phút thì bị xóa
+    event_list: list[EventItem]  # toàn bộ sự kiện gợi ý của phiên (tối đa 240), đã xếp
+
+
 class SearchResponse(BaseModel):
     query: str
     # mã phiên tìm kiếm (chỉ khi đã đăng nhập và có kết quả): gửi kèm log VIEW khi user bấm vào

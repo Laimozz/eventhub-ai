@@ -64,7 +64,7 @@ def count_vectors():
         return len(vector_by_id)
 
 
-def find_nearest_events(query_vector, top_n):
+def find_nearest_events(query_vector: numpy.ndarray, top_n: int) -> list[EventMatch]:
     # top_n sự kiện có vector gần vector câu tìm kiếm nhất.
     # Trả về: list EventMatch, điểm = độ giống cosine, gần nhất trước
     with store_lock:
@@ -82,7 +82,7 @@ def find_nearest_events(query_vector, top_n):
     return match_list
 
 
-def find_similar_events(seed_event_id_list, weight_list):
+def find_similar_events(seed_event_id_list: list[int], weight_list: list[float]) -> list[EventMatch]:
     # Điểm giống của TẤT CẢ sự kiện với 1 nhóm sự kiện gốc:
     #   điểm(X) = trung bình có trọng số (weight_list) của cosine(X, từng sự kiện gốc)
     # Sự kiện gốc chưa có vector (vừa tạo) thì bỏ qua.

@@ -48,7 +48,7 @@ ai_service/
 │   ├── score_repository.py         bảng điểm yêu thích user_event_scores, user_score_states
 │   └── chat_repository.py          chạy SQL của AI (tài khoản ai_readonly), cuộc trò chuyện, tin nhắn, quota, log
 ├── ai/                         PHẦN AI
-│   ├── embedding.py                nạp model embedding, đổi chữ thành vector
+│   ├── gemini_embedding.py         đổi chữ thành vector bằng Gemini embedding
 │   ├── vector_store.py             kho vector sự kiện trên RAM + file .npz
 │   ├── llm_client.py               gọi Gemini, ép trả về JSON (sql / clarify / refuse)
 │   ├── sql_guard.py                chỉ cho 1 câu SELECT
@@ -79,7 +79,7 @@ Cửa sổ 2: python -m workers.worker
 Xem và thử API: http://127.0.0.1:8000/docs
 ```
 
-Lần chạy đầu, 2 model embedding (mỗi model khoảng 470 MB) được tự tải từ Hugging Face, cần có mạng. Process API dùng khoảng **1.2 GB RAM** khi nạp đủ 2 model. Máy thiếu RAM thì đặt `RELATED_MODEL_NAME` giống `SEARCH_MODEL_NAME` để chỉ nạp 1 model. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
+Vector sự kiện tạo bằng Gemini embedding (`gemini-embedding-001`, dùng chung `GEMINI_API_KEY` với chatbot), lưu vào `log_data/vectors/event_vectors.npz`; lần chạy đầu tạo cho tất cả sự kiện (vài giây), sau đó chỉ tạo lại cho sự kiện vừa thêm/sửa. Gói miễn phí giới hạn 100 đoạn chữ/phút, hết lượt thì tự chờ rồi gửi lại. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
 
 Kết nối DB qua biến môi trường (mặc định là giá trị trong ngoặc): `DB_HOST` (localhost), `DB_PORT` (5433), `DB_NAME` (eventhub_db), `DB_USER` (postgres), `DB_PASSWORD` (123456). Thư mục dữ liệu: `LOG_DATA_FOLDER` (log_data).
 

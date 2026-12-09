@@ -185,8 +185,8 @@ def answer(user_id, role, question, conversation_id):
     # --- Bước 4: lưu lại ---
     if conversation_id is None or conversation_id <= 0:
         conversation_id = repo.create_conversation(user_id, role, question[:CHAT_TITLE_LENGTH])
-    user_message_id = save_message(conversation_id, "user", question)
-    assistant_message_id = save_message(conversation_id, "assistant", result["text"])
+    user_message_id = save_message(conversation_id, "user", question).id
+    assistant_message_id = save_message(conversation_id, "assistant", result["text"]).id
     add_usage(user_id, conversation_id, result["input_tokens"], result["output_tokens"])
 
     return "", {

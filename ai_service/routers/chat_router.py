@@ -23,7 +23,7 @@ from schemas.chat_schema import (
     ChatResponse,
     MessagePageResponse,
     ConversationListResponse,
-    QuotaResponse,
+    ChatQuota,
 )
 
 # từ file: services/chat_service.py - nghiệp vụ chatbot AI cho nhà tổ chức
@@ -31,7 +31,7 @@ from services.chat_service import (
     answer_question,
     get_chat_messages,
     get_chat_conversations,
-    get_remaining_tokens,
+    get_remaining_quota,
 )
 
 # ====== Hằng số chỉ dùng trong file này ======
@@ -63,12 +63,11 @@ def chat_conversations(organizer_id: int = Depends(get_current_organizer)):
     return {"conversation_list": get_chat_conversations(organizer_id)}
 
 
-@router.get("/chat/quota", response_model=QuotaResponse)
+@router.get("/chat/quota", response_model=ChatQuota)
 def chat_quota(organizer_id: int = Depends(get_current_organizer)):
     # Số token còn lại trong tháng,
     # để frontend hiện "Còn X token" hoặc nút "Mua thêm gói"
-    remaining_tokens = get_remaining_tokens(organizer_id)
-    return {"organizer_id": organizer_id, "remaining_tokens": remaining_tokens}
+    return get_remaining_quota(organizer_id)
 
 
 @router.get("/chat/{conversation_id}/messages", response_model=MessagePageResponse)

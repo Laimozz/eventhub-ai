@@ -33,6 +33,14 @@ class QueueSizeResponse(BaseModel):
     size: int  # số log đang chờ trong RAM
 
 
+class EventMatch(BaseModel):
+    # 1 sự kiện ứng viên kèm điểm, trước khi lấy thông tin hiển thị (EventItem) từ DB.
+    # Kho vector và câu SQL sự kiện hot trả về danh sách EventMatch, xếp điểm cao trước.
+    event_id: int
+    score: float | None = None  # độ giống cosine (search / similar), điểm hot, điểm yêu thích
+    source: str = ""  # search / similar / hot / upcoming / favorite
+
+
 class EventItem(BaseModel):
     # 1 sự kiện để hiển thị trên card gợi ý / kết quả tìm kiếm.
     # Tên trường viết kiểu camelCase cho giống backend và frontend.
@@ -57,9 +65,7 @@ class EventItem(BaseModel):
     relatedScore: float | None = None  # similar: độ giống các sự kiện gốc
     hotScore: float | None = None  # hot: vé bán / số ngày mở bán
     similarity: float | None = None  # /recommend/similar: độ giống (cosine)
-    searchScore: float | None = None  # /search: điểm RRF
-    vectorRank: int | None = None  # /search: hạng theo vector (0 = không có)
-    keywordRank: int | None = None  # /search: hạng theo từ khóa (0 = không có)
+    searchScore: float | None = None  # /search: độ giống (cosine) với câu tìm kiếm
 
 
 class RecommendResponse(BaseModel):

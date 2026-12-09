@@ -7,7 +7,7 @@
 #   routers/       controller: nhận request, kiểm tra đầu vào, gọi services
 #   services/      nghiệp vụ: ghép các bước
 #   repositories/  tầng SQL: chỉ chứa câu truy vấn PostgreSQL
-#   ai/            phần AI: model embedding, kho vector, gọi LLM, kiểm tra SQL của AI
+#   ai/            phần AI: Gemini embedding, kho vector, gọi LLM, kiểm tra SQL của AI
 #   workers/       chạy nền: hàng đợi log, worker tính điểm
 
 # thư viện: fastapi - tạo app web
@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 import threading
 
 # từ file: config.py - hàm make_folders (tạo thư mục), bật/tắt embedding
-from config import make_folders, EMBEDDING_ENABLED, SEARCH_USE_GEMINI
+from config import make_folders, EMBEDDING_ENABLED
 
 # từ file: workers/log_queue.py - stop_event (cờ dừng), writer_loop (việc của thread ghi file)
 from workers.log_queue import stop_event, writer_loop
@@ -62,7 +62,7 @@ async def lifespan(app):
     # hàm thư viện threading: bắt đầu chạy thread
     writer_thread.start()
 
-    # Bật thread tạo/cập nhật vector sự kiện (nạp model embedding, mã hóa sự kiện mới/vừa sửa)
+    # Bật thread tạo/cập nhật vector sự kiện (Gemini embedding cho sự kiện mới/vừa sửa)
     vector_stop_event = threading.Event()
     if EMBEDDING_ENABLED == True:
         # daemon=True: thread đang mã hóa dở thì tắt app vẫn tắt được
@@ -72,7 +72,6 @@ async def lifespan(app):
         )
         vector_thread.start()
 
-    if SEARCH_USE_GEMINI == True:
         threading.Thread(target=warm_up_search, daemon=True).start()
 
     yield

@@ -15,6 +15,10 @@ import os
 # từ file: config.py - mức suy nghĩ
 from config import LLM_THINKING_LEVEL
 
+
+# từ file: schemas/chat_schema.py - câu trả lời của Gemini
+from schemas.chat_schema import SqlAnswer
+
 # ====== Hằng số chỉ dùng trong file này ======
 # Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)
 LLM_TIMEOUT_SECONDS = 60
@@ -111,7 +115,7 @@ def ask_llm_for_sql(question, history_list, model_name):
     #   question     - câu hỏi mới, ví dụ "Tháng này sự kiện nào bán nhiều vé nhất?"
     #   history_list - tin nhắn cũ [{"role": "user"/"assistant", "content": "..."}]
     #   model_name   - tên model Gemini
-    # Trả về: {"answer": dict theo ANSWER_SCHEMA, "input_tokens": số, "output_tokens": số}
+    # Trả về: SqlAnswer (câu trả lời theo ANSWER_SCHEMA + số token đã dùng)
 
     # --- Bước 1: ghép lịch sử + câu hỏi mới.
     # Gemini gọi vai trả lời là "model" (không phải "assistant") ---
@@ -146,11 +150,7 @@ def ask_llm_for_sql(question, history_list, model_name):
     except Exception as error:
         # Lỗi mạng, sai key, hết hạn mức của Google: không làm sập API, báo lại cho nhà tổ chức
         print("Lỗi khi gọi Gemini:", error)
-        return {
-            "answer": make_refuse_answer("Hệ thống AI đang bận, bạn thử lại sau nhé."),
-            "input_tokens": 0,
-            "output_tokens": 0,
-        }
+        return SqlAnswer(**make_refuse_answer("Hệ thống AI đang bận, bạn thử lại sau nhé."))
 
     # --- Bước 3: số token đã dùng (để trừ quota) ---
     usage = response.usage_metadata
@@ -177,7 +177,12 @@ def ask_llm_for_sql(question, history_list, model_name):
             # Câu trả lời bị cắt giữa chừng (vượt LLM_MAX_TOKENS)
             answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi ngắn gọn hơn nhé.")
 
-    return {"answer": answer, "input_tokens": input_tokens, "output_tokens": output_tokens}
+    # --- Bước 5: đóng gói thành SqlAnswer (JSON thiếu trường thì coi như từ chối) ---
+    try:
+        return SqlAnswer(**answer, input_tokens=input_tokens, output_tokens=output_tokens)
+    except ValueError:
+        refuse_answer = make_refuse_answer("Mình chưa trả lời được, bạn thử hỏi cách khác nhé.")
+        return SqlAnswer(**refuse_answer, input_tokens=input_tokens, output_tokens=output_tokens)
 
 
 def ask_llm_for_answer(system_prompt, history_list, question, model_name, thinking_level):

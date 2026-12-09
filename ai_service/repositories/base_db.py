@@ -107,3 +107,18 @@ def run_insert(sql, params):
     finally:
         release_connection(connection, broken)
     return new_id
+
+
+def run_insert_row(sql, params):
+    # Chạy 1 câu INSERT ... RETURNING <các cột>, lưu lại, rồi trả về dòng vừa thêm (dict)
+    connection = get_connection()
+    broken = True
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(sql, params)
+            new_row = cursor.fetchone()
+        connection.commit()
+        broken = False
+    finally:
+        release_connection(connection, broken)
+    return new_row

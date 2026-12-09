@@ -5,7 +5,7 @@
 #
 # Chạy (PostgreSQL phải đang chạy, trong thư mục e2e_test/embedding_models):
 #   python test_related_personas.py
-#   (muốn so model khác: đặt biến môi trường RELATED_MODEL_NAME trước khi chạy)
+#   (cần GEMINI_API_KEY: vector sự kiện tạo bằng Gemini embedding)
 #
 # Lưu ý: chỉ ĐỌC sự kiện trong DB.
 # Điểm của user giả chỉ nằm trên RAM (không ghi vào bảng điểm của DB thật),
@@ -36,7 +36,7 @@ os.environ["LOG_DATA_FOLDER"] = RUN_DATA_FOLDER
 sys.path.insert(0, os.path.join(PROJECT_FOLDER, "ai_service"))
 
 # từ file: ai_service/config.py - tạo thư mục dữ liệu, tên model gợi ý liên quan
-from config import make_folders, RELATED_MODEL_NAME
+from config import make_folders
 
 # từ file: ai_service/services/vector_sync_service.py
 # - tạo vector cho tất cả sự kiện (không đụng hộp thư trong DB)
@@ -172,7 +172,7 @@ def count_best_possible(info_by_id, good_category_list, log_list):
 
 def main():
     make_folders()
-    print("Model gợi ý liên quan:", RELATED_MODEL_NAME)
+    print("Model gợi ý liên quan: gemini-embedding-001")
     create_all_event_vectors()
     info_by_id = get_event_info()
 

@@ -4,38 +4,26 @@
 #   - gọi LLM: ai/llm_client.py
 # Controller ở routers/chat_router.py chỉ gọi các hàm ở đây.
 
-# thư viện chuẩn Python: decimal - nhận ra số kiểu Decimal trong kết quả SQL
-from decimal import Decimal
-
-# thư viện chuẩn Python: json, datetime - lưu câu trả lời kèm SQL và bảng kết quả thành chuỗi JSON
-import json
-from datetime import date, datetime
-
 # từ file: config.py - độ dài tên cuộc trò chuyện
 from config import CHAT_TITLE_LENGTH
 
-# từ file: repositories/chat_repository.py - tầng SQL của chatbot
+# từ file: repositories/chat_repository.py - tầng SQL của chatbot (mỗi hàm trả về 1 lớp thực thể)
 from repositories.chat_repository import (
-    run_llm_sql,
+    get_token_quota,
     create_conversation,
-    is_conversation_owner,
+    get_conversation,
     get_conversations,
-    save_message,
     get_messages_before,
-    get_token_limit,
-    get_tokens_used_this_month,
-    add_usage,
-    save_query_log,
+    save_message,
+    run_llm_sql,
+    save_answer,
 )
 
-# từ file: ai/sql_guard.py - chỉ cho phép 1 câu SELECT
-from ai.sql_guard import check_sql_is_select
-
-# từ file: ai/llm_client.py - hỏi LLM để đổi câu hỏi thành SQL
+# từ file: ai/llm_client.py - hỏi Gemini để đổi câu hỏi thành SQL
 from ai.llm_client import ask_llm_for_sql
 
-# từ file: schemas/chat_schema.py - câu trả lời trả về cho frontend
-from schemas.chat_schema import ChatResponse
+# từ file: schemas/chat_schema.py - câu trả lời trả về cho frontend, kết quả chạy SQL
+from schemas.chat_schema import ChatResponse, SqlResult
 
 # ====== Hằng số chỉ dùng trong file này ======
 CHAT_PAGE_SIZE = 20  # mỗi lần cuộn lên lấy 20 tin nhắn
@@ -47,26 +35,12 @@ VIEW_LIST = ["cards", "number", "table"]
 NO_DISPLAY = {"view": "none", "title_column": "", "image_column": "", "follow_up": "", "suggestions": []}
 
 
-def get_remaining_tokens(organizer_id):
-    # Số token còn lại trong tháng (GET /chat/quota). Hết (<= 0) thì không cho hỏi tiếp, gợi ý mua gói
-    return get_token_limit(organizer_id) - get_tokens_used_this_month(organizer_id)
-
-
-def to_json_value(value):
-    # json.dumps không tự đổi được ngày giờ của DB: đổi thành chuỗi ISO giống FastAPI
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    return str(value)
-
-
 def answer_question(organizer_id, conversation_id, question, model_name):
-    # Luồng 1 câu hỏi của nhà tổ chức (POST /chat):
-    # kiểm tra token -> lưu câu hỏi -> AI viết SQL -> kiểm tra SQL -> chạy SQL -> lưu log và câu trả lời
-    # Trả về ChatResponse
+    # Luồng 1 câu hỏi của nhà tổ chức (POST /chat). Trả về ChatResponse
 
-    # --- Bước 1: còn token trong tháng không ---
-    remaining_tokens = get_token_limit(organizer_id) - get_tokens_used_this_month(organizer_id)
-    if remaining_tokens <= 0:
+    # --- Bước 1: còn token trong tháng không (ChatQuota) ---
+    quota = get_token_quota(organizer_id)
+    if quota.remaining_tokens <= 0:
         return ChatResponse(
             conversation_id=conversation_id,
             type="quota_exceeded",
@@ -76,10 +50,12 @@ def answer_question(organizer_id, conversation_id, question, model_name):
             **NO_DISPLAY,
         )
 
-    # --- Bước 2: chưa có cuộc trò chuyện thì tạo mới, có rồi thì phải đúng chủ ---
+    # --- Bước 2: cuộc trò chuyện (ConversationItem): chưa có thì tạo mới, có rồi thì phải đúng chủ ---
     if conversation_id <= 0:
-        conversation_id = create_conversation(organizer_id, question[:CHAT_TITLE_LENGTH])
-    elif is_conversation_owner(conversation_id, organizer_id) == False:
+        conversation = create_conversation(organizer_id, question[:CHAT_TITLE_LENGTH])
+    else:
+        conversation = get_conversation(conversation_id, organizer_id)
+    if conversation is None:
         return ChatResponse(
             conversation_id=conversation_id,
             type="not_found",
@@ -89,73 +65,50 @@ def answer_question(organizer_id, conversation_id, question, model_name):
             **NO_DISPLAY,
         )
 
-    # --- Bước 3: lấy vài tin nhắn gần nhất làm ngữ cảnh, rồi mới lưu câu hỏi mới
+    # --- Bước 3: vài tin nhắn gần nhất (MessageItem) làm ngữ cảnh, rồi mới lưu câu hỏi mới
     #     (lấy TRƯỚC khi lưu để câu hỏi không bị gửi trùng) ---
     history_list = []
-    for old_message in get_messages_before(conversation_id, 0, LLM_HISTORY_COUNT):
-        content = old_message["content"]
-        old_answer = old_message["answer"]
-        if old_answer is not None:
+    for old_message in get_messages_before(conversation.id, 0, LLM_HISTORY_COUNT):
+        content = old_message.content
+        if old_message.answer is not None:
             # Gửi kèm câu SQL đã chạy để AI hiểu câu hỏi nối tiếp ("xem thêm" = OFFSET tiếp),
             # và câu hỏi mời đi tiếp để AI hiểu "có" là trả lời câu nào
-            if old_answer["sql"] != "":
-                content += f" (SQL đã chạy, ra {len(old_answer['rows'])} dòng: {old_answer['sql']})"
-            if old_answer["follow_up"] != "":
-                content += " " + old_answer["follow_up"]
-        history_list.append({"role": old_message["role"], "content": content})
-    save_message(conversation_id, "user", question)
+            if old_message.answer.sql != "":
+                content += f" (SQL đã chạy, ra {len(old_message.answer.rows)} dòng: {old_message.answer.sql})"
+            if old_message.answer.follow_up != "":
+                content += " " + old_message.answer.follow_up
+        history_list.append({"role": old_message.role, "content": content})
+    save_message(conversation.id, "user", question)
 
-    # --- Bước 4: hỏi AI (Gemini) để đổi câu hỏi thành SQL, ghi số token đã dùng ---
-    llm_result = ask_llm_for_sql(question, history_list, model_name)
-    add_usage(
-        organizer_id, conversation_id, llm_result["input_tokens"], llm_result["output_tokens"]
-    )
-    answer = llm_result["answer"]
+    # --- Bước 4: hỏi Gemini để đổi câu hỏi thành SQL (SqlAnswer) ---
+    sql_answer = ask_llm_for_sql(question, history_list, model_name)
     # Bỏ khoảng trắng và dấu chấm phẩy thừa ở cuối câu SQL của AI
-    answer["sql"] = answer["sql"].strip()
-    while answer["sql"].endswith(";"):
-        answer["sql"] = answer["sql"][:-1].strip()
+    sql_answer.sql = sql_answer.sql.strip()
+    while sql_answer.sql.endswith(";"):
+        sql_answer.sql = sql_answer.sql[:-1].strip()
 
-    # --- Bước 5: chỉ type = sql mới chạy SQL: kiểm tra chỉ là 1 câu SELECT, rồi chạy bằng
-    #     tài khoản ai_readonly (DB tự lọc theo nhà tổ chức nhờ Row Level Security) ---
-    status = answer["type"].upper()  # CLARIFY / REFUSE
-    row_list = []
-    error_text = ""
-    message = answer["message"]
-    if answer["type"] == "clarify":
-        message = answer["clarify_question"]
-    if answer["type"] == "sql":
-        error_text = check_sql_is_select(answer["sql"])
-        if error_text != "":
-            status = "BLOCKED"
+    # --- Bước 5: chỉ type = sql mới chạy SQL (SqlResult): kiểm tra chỉ là 1 câu SELECT rồi chạy
+    #     bằng tài khoản ai_readonly (DB tự lọc theo nhà tổ chức nhờ Row Level Security) ---
+    message = sql_answer.message
+    if sql_answer.type == "clarify":
+        message = sql_answer.clarify_question
+    if sql_answer.type == "sql":
+        sql_result = run_llm_sql(sql_answer.sql, organizer_id)
+        if sql_result.status == "BLOCKED":
             message = "Mình không thực hiện được câu hỏi này."
-        else:
-            try:
-                status = "OK"
-                for row in run_llm_sql(answer["sql"], organizer_id):
-                    # Số kiểu Decimal (tiền, phần trăm) đổi thành float để JSON trả về là số
-                    new_row = {}
-                    for column_name in row:
-                        value = row[column_name]
-                        if isinstance(value, Decimal):
-                            value = float(value)
-                        new_row[column_name] = value
-                    row_list.append(new_row)
-            except Exception as error:
-                # SQL sai tên cột, chạy quá giờ, bảng không được phép...:
-                # không báo lỗi kỹ thuật cho người dùng, chỉ ghi log
-                status = "SQL_ERROR"
-                row_list = []
-                error_text = str(error)
-                message = "Mình chưa lấy được dữ liệu, bạn thử hỏi cách khác nhé."
+        elif sql_result.status == "SQL_ERROR":
+            message = "Mình chưa lấy được dữ liệu, bạn thử hỏi cách khác nhé."
+    else:
+        sql_result = SqlResult(status=sql_answer.type.upper(), rows=[], error_text="")
 
-    # --- Bước 6: cách frontend hiện kết quả. AI đã chọn trong câu trả lời, ở đây kiểm tra lại:
+    # --- Bước 6: cách frontend hiện kết quả. AI đã chọn, ở đây kiểm tra lại:
     #     tên cột phải có thật trong kết quả, view phải hợp với kết quả ---
+    row_list = sql_result.rows
     column_list = list(row_list[0].keys()) if len(row_list) > 0 else []
-    title_column = answer["title_column"] if answer["title_column"] in column_list else ""
-    image_column = answer["image_column"] if answer["image_column"] in column_list else ""
-    view = answer["view"]
-    if answer["type"] != "sql":
+    title_column = sql_answer.title_column if sql_answer.title_column in column_list else ""
+    image_column = sql_answer.image_column if sql_answer.image_column in column_list else ""
+    view = sql_answer.view
+    if sql_answer.type != "sql":
         view = "none"
     elif view not in VIEW_LIST:
         view = "table"
@@ -164,56 +117,40 @@ def answer_question(organizer_id, conversation_id, question, model_name):
     elif view == "cards" and title_column == "":
         view = "table"
     suggestion_list = []
-    for suggestion in answer["suggestions"]:
+    for suggestion in sql_answer.suggestions:
         if 0 < len(suggestion.strip()) <= MAX_SUGGESTION_LENGTH:
             suggestion_list.append(suggestion.strip())
-    follow_up = answer["follow_up"].strip()
+    follow_up = sql_answer.follow_up.strip()
     # Chạy SQL lỗi / bị chặn thì câu mời "xem thêm" không còn đúng nữa
-    if answer["type"] == "sql" and status != "OK":
+    if sql_answer.type == "sql" and sql_result.status != "OK":
         follow_up = ""
-    display = {
-        "view": view,
-        "title_column": title_column,
-        "image_column": image_column,
-        "follow_up": follow_up,
-        "suggestions": suggestion_list[:MAX_SUGGESTIONS],
-    }
-
-    # --- Bước 7: ghi nhật ký câu hỏi (ai_query_logs) ---
-    save_query_log(
-        organizer_id,
-        conversation_id,
-        question,
-        answer,
-        status,
-        len(row_list),
-        error_text,
-        model_name,
-    )
-
-    # --- Bước 8: lưu câu trả lời vào lịch sử chat dạng JSON (câu chữ, SQL, bảng kết quả,
-    #     cách hiện) để mở lại cuộc trò chuyện vẫn thấy như lúc hỏi (không chạy lại SQL) ---
-    saved_content = {"message": message, "type": answer["type"], "sql": answer["sql"], "rows": row_list}
-    saved_content.update(display)
-    save_message(
-        conversation_id,
-        "assistant",
-        json.dumps(saved_content, ensure_ascii=False, default=to_json_value),
-    )
-    return ChatResponse(
-        conversation_id=conversation_id,
-        type=answer["type"],
+    chat_response = ChatResponse(
+        conversation_id=conversation.id,
+        type=sql_answer.type,
         message=message,
-        sql=answer["sql"],
+        sql=sql_answer.sql,
         rows=row_list,
-        **display,
+        view=view,
+        title_column=title_column,
+        image_column=image_column,
+        follow_up=follow_up,
+        suggestions=suggestion_list[:MAX_SUGGESTIONS],
     )
+
+    # --- Bước 7: lưu số token, nhật ký câu hỏi và câu trả lời (MessageItem) ---
+    save_answer(organizer_id, question, sql_answer, sql_result, chat_response, model_name)
+    return chat_response
+
+
+def get_remaining_quota(organizer_id):
+    # Hạn mức token tháng này (GET /chat/quota)
+    return get_token_quota(organizer_id)
 
 
 def get_chat_messages(organizer_id, conversation_id, before_id):
     # Tin nhắn để hiện lên màn hình (cuộn lên thì truyền before_id = id tin cũ nhất đang hiện).
     # Trả về None nếu cuộc trò chuyện không phải của nhà tổ chức này
-    if is_conversation_owner(conversation_id, organizer_id) == False:
+    if get_conversation(conversation_id, organizer_id) is None:
         return None
     message_list = get_messages_before(conversation_id, before_id, CHAT_PAGE_SIZE)
     # Lấy đủ 1 trang thì có thể vẫn còn tin cũ hơn

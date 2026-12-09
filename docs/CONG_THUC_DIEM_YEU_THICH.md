@@ -64,12 +64,13 @@ Các hành vi khác của user mà mình đã cân nhắc nhưng **không** tín
 
 ### Mục "Gợi ý cho bạn" (`GET /recommend/feed?part_of_sections=&session_id=`)
 
-- **Part 0** (lần hiện đầu): 6 sự kiện điểm cao nhất (`get_user_score_list`, trong `get_feed_page`) + 6 sự kiện giống chúng. **6 sự kiện điểm cao nhất là gốc** của cả phiên.
-- Cùng lúc, server chuẩn bị sẵn `PREPARE_EVENT_FOR_NEXT_PART = 3` part tiếp theo (3 × 12 = 36 sự kiện) trong bộ nhớ tạm.
-- Mỗi lần bấm **"Xem thêm"**, frontend gửi `part_of_sections` + 1. Server lấy 12 sự kiện từ bộ nhớ tạm. Còn dưới 12 thì nạp thêm 36 sự kiện tiếp theo.
-- **Lấy "từ sự kiện thứ 43 trở đi" bằng cách nào:** `prepare_next_events(feed_data, 36)` gọi `get_similarity_to_events(gốc, trọng số)`. Hàm nhân ma trận một lần (mọi sự kiện × 6 gốc), xếp theo điểm giống, bỏ các sự kiện đã lấy, rồi lấy 36 cái đầu. Gốc cố định nên thứ tự không đổi; bỏ các cái đã lấy thì phần còn lại chính là phần tiếp theo. Không dùng "vị trí bắt đầu" vì giữa 2 lần nạp có sự kiện kết thúc hoặc mới tạo, đếm vị trí sẽ bị lặp hoặc sót.
-- Hết sự kiện giống thì lấp bằng sự kiện hot, rồi sự kiện sắp diễn ra.
-- Bộ nhớ tạm: dict trong RAM của AI service, mỗi phiên vài chục số nguyên, tự xóa sau 30 phút. Chỉ đọc/ghi ở bước 1 và bước 4 của `get_feed_page` (có khóa), khi chạy nhiều process/nhiều máy thì đổi 2 chỗ này sang Redis.
+- **Mở phiên** (part 0): `get_feed_page` lấy điểm yêu thích (`get_user_scores` -> danh sách `UserEventScore`), chọn tối đa 6 sự kiện điểm cao nhất làm **gốc**, rồi xếp sẵn cả danh sách gợi ý của phiên:
+  1. 6 sự kiện yêu thích (nguồn `favorite`),
+  2. sự kiện giống các gốc (`EventVectorStore.find_similar_events` -> danh sách `EventMatch`, vector Gemini, 1 lần nhân ma trận mọi sự kiện × các gốc),
+  3. sự kiện hot rồi sự kiện sắp diễn ra (`find_hot_events` -> danh sách `EventMatch`).
+  Bỏ sự kiện bị ẩn và sự kiện trùng, rồi lấy thông tin hiển thị một lần (`get_not_ended_events_by_ids` -> danh sách `EventItem`, tự bỏ sự kiện đã kết thúc). Tối đa 20 part (240 sự kiện).
+- Mỗi lần bấm **"Xem thêm"**, frontend gửi `part_of_sections` + 1. Server cắt 12 sự kiện tiếp theo của danh sách đã xếp, không phải tính lại.
+- Bộ nhớ tạm: dict trong RAM của AI service, tự xóa sau 30 phút không dùng (có khóa). Khi chạy nhiều process/nhiều máy thì đổi sang Redis.
 
 ### Khi nào phiên kết thúc
 

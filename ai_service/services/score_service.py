@@ -14,7 +14,7 @@
 #   Giảm theo ngày    : điểm bây giờ = điểm cũ * 0.5 ^ (số ngày đã qua / DAYS_TO_HALF_SCORE)
 #
 # Ai gọi hàm nào:
-#   API gợi ý (services/recommend_service.py) : get_user_score_list
+#   API gợi ý (services/recommend_service.py) : get_user_scores
 #   worker (workers/worker.py)                : read_many_user_scores -> update_user_with_logs
 #                                               -> save_many_user_scores
 #
@@ -145,7 +145,7 @@ def add_score(user_data: UserScoreData, event_id: int, score: float, now_time: f
         new_score = UserEventScore(old_score)
     else:
         old_value = 0.0
-        new_score = UserEventScore(bought=False)
+        new_score = UserEventScore(event_id=event_id, bought=False)
     new_score["value"] = old_value + score
     new_score["time"] = now_time
     user_data["scores"][event_key] = new_score
@@ -155,23 +155,20 @@ def add_score(user_data: UserScoreData, event_id: int, score: float, now_time: f
 # ================= API GỢI Ý ĐỌC ĐIỂM =================
 
 
-def get_user_score_list(user_id: int, now_time: float) -> list[list]:
-    # Danh sách điểm của 1 user để API gợi ý dùng
+def get_user_scores(user_id: int, now_time: float) -> list[UserEventScore]:
+    # Điểm yêu thích của 1 user để API gợi ý dùng (mục "Gợi ý cho bạn")
     # Nhận: user_id, thời điểm hiện tại
-    # Trả về: điểm cao đứng trước. Mỗi dòng:
-    #   [điểm bây giờ, event_id, đã mua hay chưa, mới mua trong BUY_MEMORY_DAYS ngày hay không]
+    # Trả về: list UserEventScore, điểm (value) đã giảm theo ngày tới now_time, điểm cao đứng trước
     user_data = read_user_score_data_list([user_id])[user_id]
     score_list = []
     for event_key in user_data["scores"]:
         event_score = user_data["scores"][event_key]
         score_now = reduce_score_by_time(event_score["value"], event_score["time"], now_time)
-        bought = event_score.get("bought", False)
-        recently_bought = (
-            "bought_time" in event_score
-            and now_time - event_score["bought_time"] < BUY_MEMORY_DAYS * SECONDS_PER_DAY
+        # Chép điểm sang UserEventScore mới, điểm tính tới bây giờ (không sửa dữ liệu gốc)
+        score_list.append(
+            UserEventScore(event_score, event_id=int(event_key), value=score_now, time=now_time)
         )
-        score_list.append([score_now, int(event_key), bought, recently_bought])
-    score_list.sort(reverse=True)
+    score_list.sort(key=lambda event_score: event_score["value"], reverse=True)
     return score_list
 
 

@@ -89,7 +89,10 @@ def read_user_score_data_list(user_id_list: list[int]) -> dict[int, UserScoreDat
     """
     for row in run_query(score_sql, (user_id_list,)):
         event_score = UserEventScore(
-            value=row["score_value"], time=row["score_time"], bought=row["bought"]
+            event_id=row["event_id"],
+            value=row["score_value"],
+            time=row["score_time"],
+            bought=row["bought"],
         )
         if row["bought_time"] is not None:
             event_score["bought_time"] = row["bought_time"]

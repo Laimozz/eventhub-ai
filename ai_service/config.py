@@ -107,39 +107,15 @@ MIN_INTEREST_SCORE = 0.5  # điểm từ mức này trở lên mới coi là "đ
 # gửi log VIEW lúc rời trang chi tiết, gần như cùng lúc với trang chủ mở phiên mới)
 FEED_CLOSE_GRACE_SECONDS = 60
 
-# ====== EMBEDDING (vector sự kiện) ======
-# Dùng 2 model, mỗi model cho 1 việc nó làm tốt nhất
-# (đo trên e2e_test/embedding_models/, 42 câu tìm kiếm, 62 sự kiện seed):
-#
-#   Model                                   | Tìm kiếm MRR@10 | Liên quan: cùng thể loại | RAM
-#   intfloat/multilingual-e5-small          | 0.976 (tốt nhất)| 72.6% (75.2% nếu trừ TB) | ~0.5GB
-#   intfloat/multilingual-e5-base           | 0.931           | 71.9% (74.2% nếu trừ TB) | ~1GB
-#   paraphrase-multilingual-MiniLM-L12-v2   | 0.862           | 81.0% (tốt nhất)         | ~0.5GB
-#
-# -> Tìm kiếm (so câu tìm kiếm với sự kiện) dùng e5-small,
-# gợi ý liên quan (so sự kiện với sự kiện) dùng MiniLM.
-# Cả 2 model nạp cùng lúc trong process API: cần khoảng 1.5GB RAM trống.
-# Đặt 2 tên giống nhau thì chỉ nạp 1 model (tiết kiệm RAM, chất lượng gợi ý liên quan giảm).
-# Thiếu RAM khi nạp model thì Windows báo lỗi "paging file is too small"
-# hoặc chương trình tắt đột ngột.
-# Đổi model thì vector cũ tự bị bỏ và tạo lại hết khi khởi động.
-SEARCH_MODEL_NAME = os.getenv("SEARCH_MODEL_NAME", "intfloat/multilingual-e5-small")
-RELATED_MODEL_NAME = os.getenv(
-    "RELATED_MODEL_NAME", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-)
-
+# ====== EMBEDDING (vector sự kiện, chỉ dùng Gemini) ======
+# Mỗi sự kiện được đổi thành 1 vector bằng model embedding của Gemini (ai/gemini_embedding.py),
+# lưu trong kho vector (ai/vector_store.py). Cùng 1 kho dùng cho cả 2 việc:
+#   - tìm kiếm (/search): so vector câu người dùng gõ với vector sự kiện
+#   - gợi ý (/recommend): so vector sự kiện với vector các sự kiện user thích
 # Bật/tắt phần vector (1 = bật). Bài test hiệu năng ghi log tắt đi để chỉ đo phần nhận log
 EMBEDDING_ENABLED = os.getenv("EMBEDDING_ENABLED", "1") == "1"
 
 VECTOR_FOLDER = os.path.join(BASE_FOLDER, "vectors")
-
-
-# ====== TÌM KIẾM BẰNG CHỮ (/search) ======
-
-# ====== TÌM KIẾM BẰNG GEMINI EMBEDDING (ô tìm kiếm /search) ======
-# Bật thì /search xếp hạng bằng vector của Gemini (dùng GEMINI_API_KEY), lỗi mạng / hết
-# quota thì tự quay về cách trên (e5 + MiniLM + từ khóa). Đặt SEARCH_USE_GEMINI=0 để tắt.
-SEARCH_USE_GEMINI = os.getenv("SEARCH_USE_GEMINI", "1") == "1"
 
 
 # ====== XÁC THỰC (JWT do backend Spring cấp, xem JwtService.java) ======

@@ -31,6 +31,7 @@ from typing import TypedDict
 class UserEventScore(TypedDict, total=False):
     # Điểm của user với 1 sự kiện (1 dòng trong bảng user_event_scores).
     # total=False: không phải sự kiện nào cũng có đủ các trường (chưa mua thì không có bought_time)
+    event_id: int  # sự kiện được chấm điểm
     value: float  # điểm tại thời điểm "time" (điểm bây giờ = value giảm dần theo số ngày đã qua)
     time: float  # lúc lưu điểm value
     bought: bool  # user đã mua vé sự kiện này chưa

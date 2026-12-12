@@ -10,7 +10,7 @@ Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
 Log user:  POST /log -> hàng đợi RAM -> thread ghi file (chia theo user_id) -> file .batch
            -> workers/interaction_score_worker.py (NUMBER_OF_PART thread) -> cập nhật bảng user_event_scores (PostgreSQL)
 Gợi ý:     GET /recommend/... -> đọc điểm của user + sự kiện/vé từ PostgreSQL
-Vector:    admin/nhà tổ chức sửa sự kiện -> trigger ghi event_ai_sync_logs (DB) -> thread trong API mã hóa lại
+Vector:    tạo/sửa/duyệt/hủy sự kiện -> backend ghi event_ai_sync_logs (DB) -> thread trong API mã hóa lại
            đúng sự kiện đó -> ma trận vector trên RAM + file log_data/vectors/event_vectors.npz
 Tìm kiếm:  GET /search -> vector (embedding) + từ khóa (PostgreSQL full-text), gộp bằng RRF
 Chat:      nhà tổ chức -> backend (JWT, role ORGANIZER) -> POST /chat -> Gemini viết SQL -> kiểm tra -> chạy bằng

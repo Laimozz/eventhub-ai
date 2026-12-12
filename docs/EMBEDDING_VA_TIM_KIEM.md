@@ -55,7 +55,7 @@ Log thay đổi sự kiện đi qua **DB** (nhẹ, ít), log user đi qua **stre
 
 ```
 Admin/nhà tổ chức sửa sự kiện, khách mời, loại vé
-  → trigger của backend ghi event_ai_sync_logs (status = PENDING; sửa nhiều lần liên tiếp tự gộp thành 1 dòng)
+  → backend (AiOutboxService.logEventOutbox, chung transaction với việc lưu sự kiện) ghi event_ai_sync_logs (status = PENDING; sửa nhiều lần liên tiếp tự gộp thành 1 dòng)
   → thread vector_sync_service (trong process API) cứ 5 giây đọc các dòng PENDING
   → chỉ mã hóa lại đúng các sự kiện đó, cập nhật ma trận, lưu file
   → đánh dấu PROCESSED, nhưng CHỈ khi updated_at chưa đổi

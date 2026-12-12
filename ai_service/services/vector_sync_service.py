@@ -1,6 +1,6 @@
 # Nghiệp vụ giữ cho vector của sự kiện luôn khớp với DB, theo kiểu "đọc hộp thư định kỳ":
-#   - Hộp thư là bảng event_ai_sync_logs: admin/nhà tổ chức thêm hoặc sửa sự kiện thì
-#     trigger của backend bỏ vào 1 thư chưa đọc (PENDING).
+#   - Hộp thư là bảng event_ai_sync_logs: tạo / sửa / duyệt / từ chối / hủy sự kiện thì
+#     backend (AiOutboxService.logEventOutbox) bỏ vào 1 thư chưa đọc (PENDING).
 #   - Cứ EVENT_SYNC_SECONDS giây: lấy các thư chưa đọc -> tạo lại vector của sự kiện trong thư
 #     -> đánh dấu đã đọc.
 #   - Lần đầu chạy (chưa có file vector, hoặc vừa đổi model): tạo vector cho TẤT CẢ sự kiện.

@@ -143,8 +143,9 @@ def get_event_text(event_id: int) -> dict | None:
 
 
 # ---- "Hộp thư" event_ai_sync_logs ----
-# Mỗi khi admin/nhà tổ chức thêm hoặc sửa sự kiện, trigger của backend bỏ 1 thư PENDING (chưa đọc).
-# Sửa nhiều lần liên tiếp thì trigger gộp lại thành 1 thư.
+# Mỗi khi tạo / sửa / duyệt / từ chối / hủy sự kiện, backend (AiOutboxService.logEventOutbox)
+# bỏ 1 thư PENDING (chưa đọc), ghi chung transaction với việc lưu sự kiện.
+# Sửa nhiều lần liên tiếp thì gộp lại thành 1 thư (mỗi sự kiện 1 dòng, tăng edit_count).
 
 
 def get_unread_event_changes(row_limit: int) -> list[dict]:
@@ -164,9 +165,9 @@ def mark_event_change_read(event_id: int, updated_time: object) -> None:
     # Chỉ đánh dấu nếu updated_time chưa đổi: nếu sự kiện bị sửa thêm
     # lần nữa trong lúc đang tạo vector thì thư vẫn là chưa đọc,
     # lần sau tạo lại (không bỏ sót lần sửa nào)
-    sql_text: str = """
+    sql_text: str = f"""
     UPDATE event_ai_sync_logs
-    SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP
+    SET status = 'PROCESSED', processed_at = {NOW_UTC}
     WHERE event_id = %(event_id)s AND updated_at = %(updated_at)s
     """
     run_update(

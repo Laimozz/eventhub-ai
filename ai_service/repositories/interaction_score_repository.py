@@ -29,10 +29,12 @@ SCORE_INSERT_PAGE_SIZE = 1000  # 1 câu INSERT điểm chứa tối đa 1000 dò
 
 # Thời gian lưu dạng số giây tính từ 1970 (giống time.time() trong Python),
 # để đọc ra là dùng ngay cho công thức điểm, không phải đổi qua lại kiểu ngày giờ.
+# Định nghĩa giống migration V19 của backend: khóa ngoại tới users / events,
+# xóa user hoặc sự kiện thì điểm của họ tự xóa theo (ON DELETE CASCADE).
 CREATE_SCORE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS user_event_scores (
-    user_id           BIGINT           NOT NULL,
-    event_id          BIGINT           NOT NULL,
+    user_id           INTEGER          NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_id          INTEGER          NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     score_value       DOUBLE PRECISION NOT NULL,
     score_time        DOUBLE PRECISION NOT NULL,
     bought            BOOLEAN          NOT NULL DEFAULT FALSE,
@@ -43,10 +45,12 @@ CREATE TABLE IF NOT EXISTS user_event_scores (
 );
 
 CREATE TABLE IF NOT EXISTS user_score_states (
-    user_id         BIGINT      PRIMARY KEY,
+    user_id         INTEGER     PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     last_batch_name VARCHAR(64) NOT NULL DEFAULT '',
     sessions        JSONB       NOT NULL DEFAULT '{}'
 );
+
+CREATE INDEX IF NOT EXISTS idx_user_event_scores_event ON user_event_scores (event_id);
 """
 
 

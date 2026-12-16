@@ -186,6 +186,14 @@ def answer_question(
     if query_status == "SQL_ERROR":
         message_text = "Mình chưa lấy được dữ liệu, bạn thử hỏi cách khác nhé."
         follow_up_text = ""
+    # SQL chạy được nhưng 0 dòng: message viết TRƯỚC khi chạy SQL ("Top 5 sự kiện...") sẽ sai,
+    # nên đổi sang câu dành cho trường hợp không có dữ liệu, và bỏ lời mời "xem thêm"
+    no_rows: bool = query_status == "OK" and len(row_list) == 0
+    if no_rows:
+        message_text = sql_answer.empty_message.strip()
+        if message_text == "":
+            message_text = "Chưa có dữ liệu nào khớp với câu hỏi này."
+        follow_up_text = ""
 
     column_name_list: list[str] = []
     column_name: str
@@ -213,6 +221,8 @@ def answer_question(
     suggestion_text: str
     for suggestion_text in sql_answer.suggestions:
         clean_suggestion_text: str = suggestion_text.strip()
+        if no_rows and clean_suggestion_text.lower().startswith(("xem thêm", "xem tiếp")):
+            continue  # không có dòng nào thì không có gì để xem thêm
         if clean_suggestion_text != "" and len(clean_suggestion_text) <= MAX_SUGGESTION_LENGTH:
             if len(suggestion_list) < MAX_SUGGESTIONS:
                 suggestion_list.append(clean_suggestion_text)

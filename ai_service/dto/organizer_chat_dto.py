@@ -100,5 +100,6 @@ class SqlAnswer(BaseModel):
     image_column: str
     follow_up: str
     suggestions: list[str]
+    empty_message: str = ""  # câu nói khi SQL ra 0 dòng
     input_tokens: int = 0
     output_tokens: int = 0

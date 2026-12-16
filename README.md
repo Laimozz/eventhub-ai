@@ -2,7 +2,7 @@
 
 Dịch vụ gợi ý và tìm kiếm sự kiện cho EventHub (FastAPI).
 - **Không dùng vector user**: sở thích của user là điểm yêu thích tính từ lượt xem, thời gian xem, đặt vé, mua vé, độ cũ của hành vi và các gợi ý bị bỏ qua.
-- **Có vector sự kiện (embedding), 2 model**: `multilingual-e5-small` cho tìm kiếm bằng chữ, `paraphrase-multilingual-MiniLM-L12-v2` cho gợi ý sự kiện liên quan (mỗi model cho việc nó làm tốt nhất, xem số liệu trong docs).
+- **Có vector sự kiện (embedding)** bằng `gemini-embedding-2`: mỗi sự kiện 2 vector, 1 để so với câu tìm kiếm, 1 để so sự kiện với sự kiện (gợi ý). Đo chất lượng: `e2e_test/embedding_models/evaluate_open_events.py`. Seed sự kiện demo: `python seed_data/seed_events.py`.
 
 ## Luồng chạy
 
@@ -84,7 +84,7 @@ Cửa sổ 2: python -m workers.interaction_score_worker
 Xem và thử API: http://127.0.0.1:8000/docs
 ```
 
-Vector sự kiện tạo bằng Gemini embedding (`gemini-embedding-001`, dùng chung `GEMINI_API_KEY` với chatbot), lưu vào `log_data/vectors/event_vectors.npz`; lần chạy đầu tạo cho tất cả sự kiện (vài giây), sau đó chỉ tạo lại cho sự kiện vừa thêm/sửa. Gói miễn phí giới hạn 100 đoạn chữ/phút, hết lượt thì tự chờ rồi gửi lại. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
+Vector sự kiện tạo bằng Gemini embedding (`gemini-embedding-2`, dùng chung `GEMINI_API_KEY` với chatbot), lưu vào `log_data/vectors/event_vectors.npz`; lần chạy đầu tạo cho tất cả sự kiện (vài giây), sau đó chỉ tạo lại cho sự kiện vừa thêm/sửa. Gói miễn phí giới hạn 100 đoạn chữ/phút, hết lượt thì tự chờ rồi gửi lại. Muốn chạy không có vector thì đặt `EMBEDDING_ENABLED=0`.
 
 Kết nối DB qua biến môi trường (mặc định là giá trị trong ngoặc): `DB_HOST` (localhost), `DB_PORT` (5433), `DB_NAME` (eventhub_db), `DB_USER` (postgres), `DB_PASSWORD` (123456). Thư mục dữ liệu: `LOG_DATA_FOLDER` (log_data).
 

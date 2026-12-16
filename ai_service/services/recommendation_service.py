@@ -8,6 +8,10 @@ import threading
 import time
 import uuid
 
+# thư viện chuẩn Python: re, unicodedata - tách chữ trong câu tìm kiếm, bỏ dấu tiếng Việt
+import re
+import unicodedata
+
 # từ file: config.py - các con số của phần gợi ý
 from config import (
     MIN_INTEREST_SCORE,
@@ -46,12 +50,28 @@ FEED_MAX_EVENTS = 240  # 1 phiên xếp sẵn tối đa 240 sự kiện (20 part
 SECONDS_PER_DAY = 86400
 HOT_MIN_DAYS = 1.0  # điểm hot = số vé đã bán / số ngày đã mở bán (ít nhất 1 ngày)
 RELATED_CANDIDATE_COUNT = 100  # trang chi tiết: lấy 100 sự kiện giống nhất rồi bỏ cái đã kết thúc
-# Tìm kiếm: lấy 50 sự kiện gần câu tìm nhất, rồi lọc bằng 2 ngưỡng.
-# Đo trên dữ liệu thật: câu liên quan thì sự kiện đúng được 0.65 - 0.73, câu không liên quan
-# ("sửa xe máy", "asdfgh") thì sự kiện cao nhất chỉ 0.56 - 0.61
-SEARCH_CANDIDATE_COUNT = 50
-SEARCH_MIN_SCORE = 0.63  # giữ sự kiện có điểm từ mức này trở lên
-SEARCH_MAX_GAP = 0.08  # và không kém sự kiện đứng đầu quá mức này
+# Chỉ coi là "giống" khi độ giống từ mức này. Đo trên sự kiện đang mở: 2 sự kiện cùng thể loại
+# thường 0.81 - 0.84, khác thể loại thường dưới 0.79. Không có ngưỡng thì sự kiện nào cũng thành "giống"
+SIMILAR_MIN_SCORE = 0.80
+# Tìm kiếm: lấy các sự kiện gần câu tìm nhất (nhiều, vì còn bỏ sự kiện đã kết thúc và sai thành phố),
+# rồi lọc bằng 2 ngưỡng, chọn bằng bộ câu TUNE trong e2e_test/embedding_models/open_event_queries.py:
+# câu có sự kiện phù hợp thì sự kiện đứng đầu được từ 0.69, câu không liên quan cao nhất 0.634
+SEARCH_CANDIDATE_COUNT = 300
+SEARCH_MIN_SCORE = 0.67  # giữ sự kiện có điểm từ mức này trở lên
+SEARCH_MAX_GAP = 0.06  # và không kém sự kiện đứng đầu quá mức này
+# Cách người dùng gõ tên thành phố (không dấu) -> chữ có trong tên thành phố ở DB (không dấu)
+CITY_BY_QUERY_WORD = {
+    "ha noi": "ha noi",
+    "da nang": "da nang",
+    "da lat": "da lat",
+    "nha trang": "nha trang",
+    "can tho": "can tho",
+    "hai phong": "hai phong",
+    "ho chi minh": "ho chi minh",
+    "sai gon": "ho chi minh",
+    "hcm": "ho chi minh",
+    "tphcm": "ho chi minh",
+}
 
 # Bộ nhớ tạm của mục "Gợi ý cho bạn": danh sách đã xếp sẵn của từng phiên.
 # Khóa = "user_id:session_id" (người khác có lấy được session_id cũng không đọc được).
@@ -64,6 +84,48 @@ feed_lock = threading.Lock()
 def get_score_value(event_score: UserEventScore) -> float:
     # Dùng để xếp danh sách điểm: xếp theo điểm (value)
     return event_score["value"]
+
+
+def remove_accents(text: str) -> str:
+    # "Đà Nẵng!" -> "da nang": chữ thường, bỏ dấu, chỉ giữ chữ và số, cách nhau 1 dấu cách
+    # hàm thư viện unicodedata: tách dấu ra khỏi chữ cái, rồi bỏ các dấu (không phải ASCII)
+    split_text: str = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    ascii_text: str = split_text.encode("ascii", "ignore").decode()
+    return " ".join(re.findall(r"[a-z0-9]+", ascii_text))
+
+
+def find_query_city_list(query_text: str) -> list[str]:
+    # Các thành phố được nhắc tới trong câu tìm (không dấu). Không nhắc thì list rỗng
+    plain_query: str = " " + remove_accents(query_text) + " "
+    city_list: list[str] = []
+    query_word: str
+    for query_word in CITY_BY_QUERY_WORD:
+        if " " + query_word + " " in plain_query:
+            city_list.append(CITY_BY_QUERY_WORD[query_word])
+    return city_list
+
+
+def has_all_query_words(event_item: EventItem, query_text: str) -> bool:
+    # Tên + mô tả sự kiện có đủ MỌI từ (giữ dấu) trong câu tìm không
+    event_word_list: list[str] = re.findall(
+        r"\w+", (event_item.name + " " + (event_item.description or "")).lower()
+    )
+    query_word_list: list[str] = re.findall(r"\w+", query_text.lower())
+    query_word: str
+    for query_word in query_word_list:
+        if query_word not in event_word_list:
+            return False
+    return len(query_word_list) > 0
+
+
+def keep_similar_events(score_by_event_id: dict[int, float]) -> dict[int, float]:
+    # Bỏ các sự kiện chưa đủ giống (dưới SIMILAR_MIN_SCORE), giữ thứ tự
+    kept_score_by_event_id: dict[int, float] = {}
+    event_id: int
+    for event_id in score_by_event_id:
+        if score_by_event_id[event_id] >= SIMILAR_MIN_SCORE:
+            kept_score_by_event_id[event_id] = score_by_event_id[event_id]
+    return kept_score_by_event_id
 
 
 def create_session(
@@ -193,8 +255,8 @@ def get_feed_page(user_id: int, session_id: str, part_number: int) -> FeedRespon
                     seed_weight_list.append(current_score / highest_score)
 
         # 2c. Sự kiện giống các sự kiện gốc (kho vector): {id sự kiện: độ giống}
-        similar_score_by_event_id: dict[int, float] = find_similar_events(
-            seed_event_id_list, seed_weight_list
+        similar_score_by_event_id: dict[int, float] = keep_similar_events(
+            find_similar_events(seed_event_id_list, seed_weight_list)
         )
 
         # 2d. Sự kiện hot / sắp diễn ra để lấp chỗ trống: {id sự kiện: điểm hot}
@@ -272,11 +334,21 @@ def search_events(user_id: int, query_text: str, result_limit: int) -> SearchRes
     event_id: int
     for event_id in score_by_event_id:
         event_id_list.append(event_id)
-    not_ended_event_list: list[EventItem] = get_not_ended_events_by_ids(event_id_list)
+    not_ended_event_list: list[EventItem] = []
+    query_city_list: list[str] = find_query_city_list(query_text)
+    event_item: EventItem
+    for event_item in get_not_ended_events_by_ids(event_id_list):
+        # Câu tìm có tên thành phố ("thể thao ở Đà Nẵng") thì chỉ giữ sự kiện ở thành phố đó
+        is_right_city: bool = len(query_city_list) == 0
+        city_name: str
+        for city_name in query_city_list:
+            if city_name in remove_accents(event_item.city or ""):
+                is_right_city = True
+        if is_right_city:
+            not_ended_event_list.append(event_item)
 
     # --- Bước 3: bỏ sự kiện không liên quan: điểm thấp, hoặc kém xa sự kiện đứng đầu ---
     result_event_list: list[EventItem] = []
-    event_item: EventItem
     if len(not_ended_event_list) > 0:
         min_score: float = score_by_event_id[not_ended_event_list[0].id] - SEARCH_MAX_GAP
         if min_score < SEARCH_MIN_SCORE:
@@ -285,6 +357,14 @@ def search_events(user_id: int, query_text: str, result_limit: int) -> SearchRes
             if len(result_event_list) >= result_limit:
                 break
             if score_by_event_id[event_item.id] >= min_score:
+                event_item.searchScore = round(score_by_event_id[event_item.id], 5)
+                result_event_list.append(event_item)
+
+    # --- Bước 3b: không sự kiện nào đủ điểm (thường là từ chuyên môn: "kubernetes docker")
+    # thì lấy sự kiện có đủ mọi từ của câu tìm ---
+    if len(result_event_list) == 0:
+        for event_item in not_ended_event_list:
+            if len(result_event_list) < result_limit and has_all_query_words(event_item, query_text):
                 event_item.searchScore = round(score_by_event_id[event_item.id], 5)
                 result_event_list.append(event_item)
 
@@ -302,7 +382,9 @@ def search_events(user_id: int, query_text: str, result_limit: int) -> SearchRes
 
 def get_similar_events(user_id: int, event_id: int, result_limit: int) -> RecommendResponse:
     # Mục "Có thể bạn cũng thích" ở trang chi tiết. Sự kiện chưa có vector thì danh sách rỗng
-    score_by_event_id: dict[int, float] = find_similar_events([event_id], [1.0])
+    score_by_event_id: dict[int, float] = keep_similar_events(
+        find_similar_events([event_id], [1.0])
+    )
     candidate_event_id_list: list[int] = []
     similar_event_id: int
     for similar_event_id in score_by_event_id:

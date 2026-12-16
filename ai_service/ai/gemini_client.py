@@ -8,12 +8,18 @@ from typing import TextIO
 # thư viện: google-genai - SDK chính thức của Google để gọi Gemini
 from google import genai
 
+# thư viện: google-genai - lỗi phía máy chủ Google (mã 5xx)
+from google.genai import errors
+
 # thư viện: google-genai - các kiểu cấu hình (GenerateContentConfig, Content, Part)
 from google.genai import types
 
 # thư viện chuẩn Python: json - đổi chuỗi JSON Gemini trả về thành dict
 import json
 import os
+
+# thư viện chuẩn Python: time - đo thời gian và chờ giữa 2 lần thử lại
+import time
 
 # từ file: config.py - mức suy nghĩ
 from config import LLM_THINKING_LEVEL
@@ -24,6 +30,10 @@ from dto.organizer_chat_dto import SqlAnswer
 # ====== Hằng số chỉ dùng trong file này ======
 # Gemini quá 60 giây chưa trả lời thì bỏ, báo "hệ thống AI đang bận" (không để API treo)
 LLM_TIMEOUT_SECONDS = 60
+# Google báo quá tải (lỗi 503) thì chờ rồi gọi lại, lần lượt 1, 2, 4 giây: tối đa 4 lần gọi
+LLM_RETRY_WAIT_SECONDS = [1, 2, 4]
+# Quá 35 giây thì không gọi lại nữa: 35 + 60 giây chờ lần cuối vẫn dưới 100 giây của frontend
+LLM_RETRY_LIMIT_SECONDS = 35
 LLM_MAX_TOKENS = 3000  # số token tối đa của 1 câu trả lời (gồm cả token suy nghĩ)
 CHAT_PROMPT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_prompt.md")
 
@@ -49,6 +59,8 @@ ANSWER_SCHEMA = {
             "enum": ["none", "no_permission", "unsafe", "out_of_scope"],
         },
         "message": {"type": "string"},  # 1 câu tiếng Việt nói với nhà tổ chức
+        # Câu nói thay cho message khi SQL chạy ra 0 dòng ("Chưa có sự kiện nào bán hết vé.")
+        "empty_message": {"type": "string"},
         # Cách frontend hiện kết quả: cards (danh sách đối tượng có ảnh/tên),
         # number (1 con số lớn), table (bảng thống kê), none (không có kết quả SQL)
         "view": {
@@ -69,6 +81,7 @@ ANSWER_SCHEMA = {
         "clarify_question",
         "refuse_reason",
         "message",
+        "empty_message",
         "view",
         "title_column",
         "image_column",
@@ -96,6 +109,34 @@ def get_gemini_client() -> genai.Client:
     return gemini_client
 
 
+def call_gemini(
+    model_name: str,
+    content_list: list[types.Content],
+    generate_config: types.GenerateContentConfig,
+) -> types.GenerateContentResponse:
+    # Gọi Gemini, riêng lỗi 503 (Google quá tải, thường hết sau vài giây) thì tự gọi lại.
+    # Lỗi khác (sai key, hết hạn mức 429, quá thời gian chờ) thì báo ra ngay cho nơi gọi xử lý
+    start_time: float = time.monotonic()
+    retry_number: int = 0
+    while True:
+        try:
+            # hàm thư viện google-genai: gửi yêu cầu và chờ câu trả lời
+            return get_gemini_client().models.generate_content(
+                model=model_name,
+                contents=content_list,
+                config=generate_config,
+            )
+        except errors.ServerError as error:
+            if error.code != 503 or retry_number >= len(LLM_RETRY_WAIT_SECONDS):
+                raise
+            wait_seconds: int = LLM_RETRY_WAIT_SECONDS[retry_number]
+            if time.monotonic() - start_time + wait_seconds > LLM_RETRY_LIMIT_SECONDS:
+                raise
+            retry_number = retry_number + 1
+            print(f"Gemini quá tải (503), chờ {wait_seconds} giây rồi gọi lại lần {retry_number}")
+            time.sleep(wait_seconds)
+
+
 def get_system_prompt() -> str:
     # Đọc prompt (mô tả bảng, luật viết SQL, ví dụ) từ chat_prompt.md ở lần gọi đầu tiên
     global system_prompt
@@ -115,6 +156,7 @@ def make_refuse_answer(message_text: str) -> SqlAnswer:
         clarify_question="",
         refuse_reason="unsafe",
         message=message_text,
+        empty_message="",
         view="none",
         title_column="",
         image_column="",
@@ -132,6 +174,7 @@ def make_sql_answer(answer_data: dict) -> SqlAnswer:
         clarify_question=answer_data["clarify_question"],
         refuse_reason=answer_data["refuse_reason"],
         message=answer_data["message"],
+        empty_message=answer_data.get("empty_message", ""),
         view=answer_data["view"],
         title_column=answer_data["title_column"],
         image_column=answer_data["image_column"],
@@ -180,13 +223,10 @@ def ask_llm_for_sql(
 
     # --- Bước 2: gọi Gemini ---
     try:
-        # hàm thư viện google-genai: gửi yêu cầu và chờ câu trả lời
-        gemini_response: (
-            types.GenerateContentResponse
-        ) = get_gemini_client().models.generate_content(
-            model=model_name,
-            contents=content_list,
-            config=types.GenerateContentConfig(
+        gemini_response: types.GenerateContentResponse = call_gemini(
+            model_name,
+            content_list,
+            types.GenerateContentConfig(
                 system_instruction=get_system_prompt(),  # mô tả bảng, luật viết SQL
                 response_mime_type="application/json",  # bắt trả về JSON
                 response_json_schema=ANSWER_SCHEMA,  # JSON phải đúng khuôn ở trên
@@ -275,12 +315,10 @@ def ask_llm_for_answer(
     )
 
     try:
-        gemini_response: (
-            types.GenerateContentResponse
-        ) = get_gemini_client().models.generate_content(
-            model=model_name,
-            contents=content_list,
-            config=types.GenerateContentConfig(
+        gemini_response: types.GenerateContentResponse = call_gemini(
+            model_name,
+            content_list,
+            types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 max_output_tokens=LLM_MAX_TOKENS,
                 temperature=0.3,

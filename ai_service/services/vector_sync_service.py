@@ -29,7 +29,11 @@ from repositories.recommendation_event_repository import (
 )
 
 # từ file: ai/gemini_embedding.py - ghép thông tin sự kiện thành chữ, đổi chữ thành vector
-from ai.gemini_embedding import make_event_text, convert_events_to_vectors
+from ai.gemini_embedding import (
+    make_search_text,
+    make_similar_text,
+    convert_events_to_vectors,
+)
 
 # từ file: ai/event_vector_store.py - thêm/xóa vector, đếm số vector, đọc/ghi file vector
 from ai.event_vector_store import (
@@ -52,16 +56,20 @@ EVENT_SYNC_MAX_PER_ROUND = 200
 
 
 def update_event_vectors(event_row_list: list[dict]) -> None:
-    # Đổi nội dung nhiều sự kiện thành vector (1 lần gọi Gemini cho cả nhóm) và lưu vào kho vector
+    # Đổi nội dung nhiều sự kiện thành vector và lưu vào kho vector.
+    # Mỗi sự kiện 2 đoạn chữ liền nhau: đoạn để tìm kiếm, rồi đoạn để so giống nhau
     text_list: list[str] = []
     event_row: dict
     for event_row in event_row_list:
-        event_text: str = make_event_text(event_row)
-        text_list.append(event_text)
+        text_list.append(make_search_text(event_row))
+        text_list.append(make_similar_text(event_row))
     vector_list: list[numpy.ndarray] = convert_events_to_vectors(text_list)
     row_position: int
     for row_position in range(len(event_row_list)):
-        set_event_vector(event_row_list[row_position]["id"], vector_list[row_position])
+        event_vector: numpy.ndarray = numpy.array(
+            [vector_list[row_position * 2], vector_list[row_position * 2 + 1]]
+        )
+        set_event_vector(event_row_list[row_position]["id"], event_vector)
 
 
 def create_all_event_vectors() -> None:

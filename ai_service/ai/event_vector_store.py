@@ -1,5 +1,7 @@
 # EventVectorStore: kho vector sự kiện (tầng lưu trữ, giống tầng SQL nhưng cho vector).
-# Mỗi sự kiện có 1 vector Gemini (ai/gemini_embedding.py). Kho nằm trên RAM, lưu thêm ra file .npz
+# Mỗi sự kiện có 2 vector Gemini (ai/gemini_embedding.py), xếp thành mảng 2 x 768:
+# hàng SEARCH_ROW để so với câu tìm kiếm, hàng SIMILAR_ROW để so sự kiện với sự kiện.
+# Kho nằm trên RAM, lưu thêm ra file .npz
 # để khởi động lại không phải gọi Gemini lại. Vài nghìn sự kiện x 768 chiều chỉ vài MB,
 # tìm gần nhất bằng 1 phép nhân ma trận mất dưới 1ms, nên không cần cơ sở dữ liệu vector riêng.
 #
@@ -23,18 +25,20 @@ from ai.gemini_embedding import convert_query_to_vector
 
 # ====== Hằng số chỉ dùng trong file này ======
 VECTOR_FILE = os.path.join(VECTOR_FOLDER, "event_vectors.npz")
-# Vector chỉ dùng lại được nếu tạo bằng đúng model và đúng cách ghép chữ (make_event_text).
+# Vector chỉ dùng lại được nếu tạo bằng đúng model và đúng cách ghép chữ (make_search_text, make_similar_text).
 # Đổi 1 trong 2 thì tăng số này: vector cũ tự bị bỏ, tạo lại hết khi khởi động
-VECTOR_VERSION = "gemini-embedding-001|768|5"
+VECTOR_VERSION = "gemini-embedding-2|768|6"
+SEARCH_ROW = 0
+SIMILAR_ROW = 1
 
-vector_by_id: dict[int, numpy.ndarray] = {}  # {id sự kiện: vector 768 chiều}
+vector_by_id: dict[int, numpy.ndarray] = {}  # {id sự kiện: mảng 2 x 768}
 # (danh sách id, ma trận) ghép sẵn để tìm nhanh; kho đổi thì về None
 event_matrix_cache: tuple[list[int], numpy.ndarray] | None = None
 store_lock = threading.Lock()
 
 
 def get_matrix() -> tuple[list[int], numpy.ndarray]:
-    # Ghép các vector thành ma trận (mỗi hàng 1 sự kiện). Phải gọi trong store_lock
+    # Ghép các vector thành mảng số sự kiện x 2 x 768. Phải gọi trong store_lock
     global event_matrix_cache
     if event_matrix_cache is None:
         id_list: list[int] = []
@@ -91,7 +95,7 @@ def find_nearest_events(query_text: str, result_limit: int) -> dict[int, float]:
         id_list, event_matrix = get_matrix()
     # vector đã chuẩn hóa độ dài 1 nên tích vô hướng chính là độ giống cosine
     # (matrix @ vector: nhân ma trận, ra độ giống của từng sự kiện)
-    score_array: numpy.ndarray = event_matrix @ query_vector  # độ giống của từng sự kiện
+    score_array: numpy.ndarray = event_matrix[:, SEARCH_ROW] @ query_vector  # độ giống của từng sự kiện
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước
     position_list: numpy.ndarray = numpy.argsort(-score_array)
 
@@ -118,7 +122,7 @@ def find_similar_events(
         for seed_position in range(len(seed_event_id_list)):
             seed_event_id: int = seed_event_id_list[seed_position]
             if seed_event_id in vector_by_id:
-                seed_vector_list.append(vector_by_id[seed_event_id])
+                seed_vector_list.append(vector_by_id[seed_event_id][SIMILAR_ROW])
                 seed_weight_list.append(weight_list[seed_position])
         if len(seed_vector_list) == 0:
             return {}
@@ -129,7 +133,7 @@ def find_similar_events(
     # Nhân ma trận 1 lần: hàng i, cột j = cosine(sự kiện i, gốc j), rồi lấy trung bình có trọng số
     # (seed_matrix.T: xoay ma trận gốc để mỗi cột là 1 sự kiện gốc)
     seed_matrix: numpy.ndarray = numpy.array(seed_vector_list, dtype=numpy.float32)
-    similarity_matrix: numpy.ndarray = event_matrix @ seed_matrix.T
+    similarity_matrix: numpy.ndarray = event_matrix[:, SIMILAR_ROW] @ seed_matrix.T
     weight_array: numpy.ndarray = numpy.array(seed_weight_list, dtype=numpy.float32)
     score_array: numpy.ndarray = similarity_matrix @ weight_array / weight_array.sum()
     # hàm thư viện numpy: argsort trả về vị trí xếp từ nhỏ đến lớn; đổi dấu điểm để xếp lớn trước

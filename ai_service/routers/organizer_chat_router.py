@@ -14,6 +14,9 @@ from fastapi import APIRouter, HTTPException, Depends
 # từ file: routers/dependencies.py - kiểm tra quyền (backend gọi thay cho 1 nhà tổ chức)
 from routers.dependencies import get_current_organizer
 
+# từ file: routers/sql_privacy.py - xóa câu SQL khỏi dữ liệu trước khi gửi cho trình duyệt
+from routers.sql_privacy import hide_sql_in_response, hide_sql_in_messages
+
 # từ file: config.py - model LLM, độ dài câu hỏi tối đa
 from config import LLM_DEFAULT_MODEL, CHAT_MAX_QUESTION_LENGTH
 
@@ -65,7 +68,10 @@ def chat(chat_input: ChatInput, organizer_id: int = Depends(get_current_organize
     model_name: str = chat_input.model_name
     if model_name not in ALLOWED_LLM_MODEL_LIST:
         model_name = LLM_DEFAULT_MODEL
-    return answer_question(organizer_id, chat_input.conversation_id, question_text, model_name)
+    # SQL đã lưu vào ai_query_logs trong answer_question, không gửi ra ngoài
+    return hide_sql_in_response(
+        answer_question(organizer_id, chat_input.conversation_id, question_text, model_name)
+    )
 
 
 @router.get("/chat/conversations", response_model=ConversationListResponse)
@@ -98,4 +104,5 @@ def chat_messages(
             status_code=404,
             detail="Không tìm thấy cuộc trò chuyện",
         )
+    hide_sql_in_messages(message_page_response.message_list)
     return message_page_response
